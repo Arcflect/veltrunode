@@ -325,4 +325,87 @@ RSpec.describe Veltrunode::Build::Cache do
       end
     end
   end
+
+  describe '.prune (LRU and expiration cache pruning)' do
+    let(:hash1) { '1' * 64 }
+    let(:hash2) { '2' * 64 }
+    let(:hash3) { '3' * 64 }
+
+    def store_entry(cache, hash, size_bytes:, mtime:)
+      Dir.mktmpdir do |src_dir|
+        zip_path = File.join(src_dir, 'artifact.zip')
+        File.write(zip_path, 'x' * size_bytes)
+        pkg = Veltrunode::Build::PackageResult.new(
+          function_name: "fn_#{hash[0..3]}",
+          zip_path: zip_path,
+          content_hash: hash,
+          sha256: Digest::SHA256.file(zip_path).hexdigest,
+          bytesize: size_bytes,
+          entries: ['handler.rb'],
+          diagnostics: []
+        )
+        cache.store(hash, pkg)
+      end
+      zip_in_cache = File.join(cache.cache_dir, "#{hash}.zip")
+      json_in_cache = File.join(cache.cache_dir, "#{hash}.json")
+      File.utime(mtime, mtime, zip_in_cache, json_in_cache)
+    end
+
+    it 'prunes cache entries older than prune_after_days' do
+      with_tmpdir do |tmpdir|
+        cache_dir = File.join(tmpdir, 'cache')
+        cache = described_class.new(cache_dir: cache_dir)
+        now = Time.now
+
+        store_entry(cache, hash1, size_bytes: 1024, mtime: now - (35 * 86_400))
+        store_entry(cache, hash2, size_bytes: 1024, mtime: now - (10 * 86_400))
+
+        report = described_class.prune(
+          cache_dir: cache_dir,
+          cache_config: { max_size_mb: 5000, prune_after_days: 30 },
+          now: now
+        )
+
+        expect(report.pruned_count).to eq(1)
+        expect(report.expired_count).to eq(1)
+        expect(report.lru_evicted_count).to eq(0)
+        expect(report.freed_bytes).to eq(1024)
+        expect(File.exist?(File.join(cache_dir, "#{hash1}.zip"))).to be(false)
+        expect(File.exist?(File.join(cache_dir, "#{hash1}.json"))).to be(false)
+        expect(File.exist?(File.join(cache_dir, "#{hash2}.zip"))).to be(true)
+      end
+    end
+
+    it 'evicts least recently used (LRU) entries when total cache size exceeds max_size_mb' do
+      with_tmpdir do |tmpdir|
+        cache_dir = File.join(tmpdir, 'cache')
+        cache = described_class.new(cache_dir: cache_dir)
+        now = Time.now
+
+        # 3 entries of 1 MB each = 3 MB total
+        mb = 1024 * 1024
+        store_entry(cache, hash1, size_bytes: mb, mtime: now - 3600) # oldest initially
+        store_entry(cache, hash2, size_bytes: mb, mtime: now - 2400)
+        store_entry(cache, hash3, size_bytes: mb, mtime: now - 1200)
+
+        # Fetch hash1 to update its LRU access timestamp to now
+        cache.fetch(hash1, File.join(tmpdir, 'out', 'fetched.zip'))
+
+        # Prune with max_size_mb: 2 -> hash2 (now the oldest accessed) should be evicted
+        report = described_class.prune(
+          cache_dir: cache_dir,
+          cache_config: { max_size_mb: 2, prune_after_days: 30 },
+          now: now
+        )
+
+        expect(report.pruned_count).to eq(1)
+        expect(report.lru_evicted_count).to eq(1)
+        expect(report.pruned_entries.first['content_hash']).to eq(hash2)
+        expect(report.pruned_entries.first['reason']).to eq('lru_capacity')
+        expect(File.exist?(File.join(cache_dir, "#{hash2}.zip"))).to be(false)
+        expect(File.exist?(File.join(cache_dir, "#{hash1}.zip"))).to be(true)
+        expect(File.exist?(File.join(cache_dir, "#{hash3}.zip"))).to be(true)
+      end
+    end
+  end
 end

@@ -6,9 +6,11 @@ module Veltrunode
   module DSL
     # キャッシュ設定用 DSL ビルダー
     class CacheBuilder < BaseBuilder
-      def initialize
-        super
-        @remote_config = {}
+      def initialize(initial = {})
+        super()
+        @remote_config = initial[:remote] || initial['remote'] || {}
+        @max_size_mb = initial[:max_size_mb] || initial['max_size_mb']
+        @prune_after_days = initial[:prune_after_days] || initial['prune_after_days']
       end
 
       def remote(s3: nil, &)
@@ -21,8 +23,23 @@ module Veltrunode
         end
       end
 
+      def max_size_mb(val)
+        @max_size_mb = val
+      end
+      alias max_size max_size_mb
+
+      def prune_after_days(val)
+        @prune_after_days = val
+      end
+      alias max_age_days prune_after_days
+      alias ttl_days prune_after_days
+
       def build
-        { remote: @remote_config }
+        res = {}
+        res[:remote] = @remote_config unless @remote_config.nil? || @remote_config.empty?
+        res[:max_size_mb] = @max_size_mb unless @max_size_mb.nil?
+        res[:prune_after_days] = @prune_after_days unless @prune_after_days.nil?
+        res
       end
     end
 
