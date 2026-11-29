@@ -140,6 +140,31 @@ RSpec.describe Veltrunode::Build::Pipeline do
       )
     end
 
+    it 'runs Cache.prune at the end of the build when cache pruning policy is configured' do
+      app_with_cache_policy = Veltrunode::Model::Application.new(
+        name: 'pipeline-app',
+        region: 'ap-northeast-1',
+        stage: 'dev',
+        cache: { max_size_mb: 5000, prune_after_days: 30 },
+        functions: [function],
+        layers: [layer]
+      )
+      allow(Veltrunode::Build::Cache).to receive(:prune).and_call_original
+
+      result = described_class.execute(
+        app_with_cache_policy,
+        source_dir: tmp_dir,
+        output_dir: output_dir,
+        no_cache: false
+      )
+
+      expect(Veltrunode::Build::Cache).to have_received(:prune).with(
+        cache_dir: File.join(tmp_dir, '.veltrunode', 'cache'),
+        cache_config: { 'max_size_mb' => 5000, 'prune_after_days' => 30 }
+      )
+      expect(result.cache_prune_result).to be_a(Veltrunode::Build::Cache::PruneResult)
+    end
+
     it 'aborts and raises ValidationError when validation fails with error diagnostics' do
       invalid_fn = Veltrunode::Model::Function.new(
         logical_name: 'invalid_fn',
