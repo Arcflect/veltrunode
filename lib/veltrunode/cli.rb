@@ -1498,7 +1498,11 @@ module Veltrunode
       end
 
       def print_cache_prune_text(report)
-        title = report.dry_run? ? 'Veltrunode Build Cache Prune Report [DRY-RUN]' : 'Veltrunode Build Cache Prune Report'
+        title = if report.dry_run?
+                  'Veltrunode Build Cache Prune Report [DRY-RUN]'
+                else
+                  'Veltrunode Build Cache Prune Report'
+                end
         $stdout.puts '=' * 80
         $stdout.puts "  #{title}"
         $stdout.puts '=' * 80
