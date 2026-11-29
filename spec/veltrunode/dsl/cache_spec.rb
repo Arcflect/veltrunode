@@ -56,5 +56,34 @@ RSpec.describe 'Cache DSL' do
         }
       )
     end
+
+    it 'supports cache: { max_size_mb: 5000, prune_after_days: 30 } via method args, keyword args, and block syntax' do
+      app1 = Veltrunode.application('app-kw', cache: { max_size_mb: 5000, prune_after_days: 30 }) do
+        runtime ruby: '3.3'
+      end
+      expect(app1.cache_config).to eq(
+        'max_size_mb' => 5000,
+        'prune_after_days' => 30
+      )
+
+      app2 = Veltrunode.application 'app-method' do
+        cache max_size_mb: 5000, prune_after_days: 30
+      end
+      expect(app2.cache_config).to eq(
+        'max_size_mb' => 5000,
+        'prune_after_days' => 30
+      )
+
+      app3 = Veltrunode.application 'app-block' do
+        cache do
+          max_size_mb 5000
+          prune_after_days 30
+        end
+      end
+      expect(app3.cache_config).to eq(
+        'max_size_mb' => 5000,
+        'prune_after_days' => 30
+      )
+    end
   end
 end

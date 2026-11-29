@@ -72,6 +72,16 @@ EFS API（`DescribeFileSystems` / `DescribeAccessPoints`）を呼び出し、フ
 ### `veltrunode layer inspect NAME`
 ソースのハッシュ値、生成されたサイズ、互換性のあるランタイムおよびアーキテクチャ、発行履歴、および再利用の判定結果を表示します。
 
+### `veltrunode cache prune`
+ローカルビルドキャッシュ（`.veltrunode/cache`）に対して、経過日数（`prune_after_days`、デフォルト: 30日）および最大キャッシュサイズ（`max_size_mb`、デフォルト: 5000MB）に基づく LRU（Least Recently Used）クリーンアップを手動実行します。
+
+- **オプション**:
+  - `--max-size-mb <num>`: キャッシュ合計サイズの上限（MB）を上書き指定
+  - `--prune-after-days <num>`: キャッシュ保持日数の上限を上書き指定
+  - `--dry-run`: ファイルを削除せずに削除対象候補と解放予定サイズを表示
+  - `--format <text|json>`: 出力形式（デフォルト: `text`）
+  - `--file <path>`: カスタム `Veltrunodefile` のパス
+
 ### `veltrunode layer tree [NAME]`
 各 Lambda 関数にアタッチされた Layer と、各 Layer から提供される Gem / ライブラリの依存関係ツリーをアスキーアート（`├──`, `└──`）形式でターミナルに描画します。
 

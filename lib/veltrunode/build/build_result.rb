@@ -14,7 +14,8 @@ module Veltrunode
                   :sbom_data,
                   :diagnostics,
                   :build_logs,
-                  :size_diagnostics
+                  :size_diagnostics,
+                  :cache_prune_result
 
       def initialize(
         application:,
@@ -28,7 +29,8 @@ module Veltrunode
         sbom_data: nil,
         diagnostics: [],
         build_logs: [],
-        size_diagnostics: nil
+        size_diagnostics: nil,
+        cache_prune_result: nil
       )
         @application = application
         @function_results = Array(function_results).freeze
@@ -42,6 +44,7 @@ module Veltrunode
         @diagnostics = Array(diagnostics).freeze
         @build_logs = Array(build_logs).map(&:to_s).freeze
         @size_diagnostics = size_diagnostics
+        @cache_prune_result = cache_prune_result
 
         freeze
       end
@@ -104,6 +107,7 @@ module Veltrunode
         }
         res['sbom_path'] = @sbom_path if @sbom_path
         res['size_diagnostics'] = @size_diagnostics.to_h if @size_diagnostics.respond_to?(:to_h)
+        res['cache_prune'] = @cache_prune_result.to_h if @cache_prune_result.respond_to?(:to_h)
         res
       end
     end

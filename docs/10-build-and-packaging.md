@@ -32,22 +32,33 @@
 ### 設定例 (Veltrunodefile)
 ```ruby
 Veltrunode.application "document-converter" do
-  # ハッシュ形式での指定
-  cache remote: {
-    s3: {
-      bucket: "my-build-cache-bucket",
-      prefix: "build-cache" # 任意（未指定時はバケット直下）
-    }
-  }
+  # ハッシュ形式での指定（ローカルキャッシュの LRU 容量上限・保持日数 + S3 リモートキャッシュ）
+  cache max_size_mb: 5000,
+        prune_after_days: 30,
+        remote: {
+          s3: {
+            bucket: "my-build-cache-bucket",
+            prefix: "build-cache" # 任意（未指定時はバケット直下）
+          }
+        }
 
   # またはブロック構文での指定
   # cache do
+  #   max_size_mb 5000
+  #   prune_after_days 30
   #   remote do
   #     s3 bucket: "my-build-cache-bucket", prefix: "build-cache"
   #   end
   # end
 end
 ```
+
+### ローカルキャッシュの LRU 自動削除 (LRU & Expiration Pruning)
+- **保持期間による期限切れ削除 (`prune_after_days`)**: 最終アクセス日時から指定日数（デフォルト: `30` 日）を超過した古いキャッシュエントリ（`.zip` および `.json`）を自動的に削除します。
+- **容量上限による LRU 削除 (`max_size_mb`)**: `.veltrunode/cache` の合計サイズが `max_size_mb`（デフォルト: `5000` MB = 約 5 GB）を超過している場合、最終アクセス日時が最も古いエントリ（Least Recently Used）から順に容量上限内に収まるまで削除します。キャッシュヒット時（`Cache#fetch`）にはエントリのアクセス日時が最新に更新されます。
+- **ビルド終了時の自動実行**: `veltrunode build`（`Build::Pipeline.execute`）の完了時に自動的に容量・期限チェックと LRU 削除を実行します。
+- **手動実行コマンド (`veltrunode cache prune`)**:
+  - `veltrunode cache prune`（オプション: `--max-size-mb <MB>`, `--prune-after-days <DAYS>`, `--dry-run`, `--format json`）により、任意のタイミングで手動クリーンアップやドライラン確認を実行できます。
 
 ### キャッシュ汚染の防止 (Anti-Poisoning)
 ダウンロードされたキャッシュアーティファクト（ZIP ファイル）は、メタデータに記録された SHA-256 ハッシュ値と照合検証されます。ハッシュの不一致や破損が検出された場合、該当のキャッシュは安全に破棄（無効化）され、通常の新規ビルドにフォールバックします。

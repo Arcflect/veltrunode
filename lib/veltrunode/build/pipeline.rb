@@ -7,6 +7,7 @@ require_relative 'function_packager'
 require_relative 'layer_packager'
 require_relative 'layer_reuse_evaluator'
 require_relative 'build_result'
+require_relative 'cache'
 require_relative 'sbom_generator'
 require_relative 'size_diagnostics'
 require_relative '../compiler/cloudformation'
@@ -216,6 +217,9 @@ module Veltrunode
           source_dir: source_dir
         )
 
+        # 8. Local Cache LRU & Expiration Pruning
+        cache_prune_result = prune_local_cache_if_needed
+
         # Combine diagnostics
         all_diagnostics = Array(diagnostics)
         layer_results.each { |res| all_diagnostics.concat(res.diagnostics) if res.respond_to?(:diagnostics) }
@@ -234,7 +238,8 @@ module Veltrunode
           sbom_data: sbom_data,
           diagnostics: all_diagnostics,
           build_logs: @build_logs,
-          size_diagnostics: size_diagnostics
+          size_diagnostics: size_diagnostics,
+          cache_prune_result: cache_prune_result
         )
       rescue Veltrunode::ValidationError
         raise
@@ -263,6 +268,31 @@ module Veltrunode
               end
         @build_logs << msg
         $stdout.puts msg if ENV['VELTRUNODE_ENV'] == 'development'
+      end
+
+      def prune_local_cache_if_needed
+        return nil if @no_cache
+
+        cache_dir = File.join(@source_dir, '.veltrunode', 'cache')
+        return nil unless File.directory?(cache_dir) || prune_policy_configured?
+
+        res = Cache.prune(
+          cache_dir: cache_dir,
+          cache_config: @cache_config
+        )
+        if res&.pruned_count&.positive?
+          msg = "[CACHE] Pruned #{res.pruned_count} cache entry(ies) (freed #{res.freed_bytes} bytes)"
+          @build_logs << msg
+          $stdout.puts msg if ENV['VELTRUNODE_ENV'] == 'development'
+        end
+        res
+      end
+
+      def prune_policy_configured?
+        return false unless @cache_config.is_a?(Hash)
+
+        !(@cache_config[:max_size_mb] || @cache_config['max_size_mb'] ||
+          @cache_config[:prune_after_days] || @cache_config['prune_after_days']).nil?
       end
 
       def run_validation

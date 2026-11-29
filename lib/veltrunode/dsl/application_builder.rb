@@ -37,15 +37,22 @@ module Veltrunode
         @rest_api_builders = []
       end
 
-      def cache(config = nil, remote: nil, &)
+      def cache(config = nil, remote: nil, max_size_mb: nil, prune_after_days: nil, **kwargs, &)
+        merged = {}
+        merged.merge!(config) if config.is_a?(Hash)
+        merged[:remote] = remote if remote
+        merged[:max_size_mb] = max_size_mb unless max_size_mb.nil?
+        merged[:prune_after_days] = prune_after_days unless prune_after_days.nil?
+        merged.merge!(kwargs) unless kwargs.empty?
+
         if block_given?
-          builder = CacheBuilder.new
+          builder = CacheBuilder.new(merged)
           builder.instance_eval(&)
           @cache_config = builder.build
+        elsif !merged.empty?
+          @cache_config = merged
         elsif config
           @cache_config = config
-        elsif remote
-          @cache_config = { remote: remote }
         end
       end
 

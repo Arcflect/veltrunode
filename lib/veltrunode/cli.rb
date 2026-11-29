@@ -86,6 +86,8 @@ module Veltrunode
           execute_layer_tree
         elsif match_command?('layer prune') || match_command?('layer cleanup')
           execute_layer_prune
+        elsif match_command?('cache prune') || match_command?('cache clean')
+          execute_cache_prune
         elsif match_command?('schedule preview')
           execute_schedule_preview
         elsif match_command?('tail')
@@ -223,6 +225,30 @@ module Veltrunode
           @argv.delete_at(idx)
         elsif (idx = @argv.find_index { |arg| arg.start_with?('--retain=') })
           @options[:retain] = @argv[idx].split('=', 2)[1].to_i
+          @argv.delete_at(idx)
+        end
+
+        # --max-size-mb オプションの抽出
+        if (idx = @argv.index('--max-size-mb'))
+          if (val = @argv[idx + 1])
+            @options[:max_size_mb] = val.to_f
+            @argv.delete_at(idx + 1)
+          end
+          @argv.delete_at(idx)
+        elsif (idx = @argv.find_index { |arg| arg.start_with?('--max-size-mb=') })
+          @options[:max_size_mb] = @argv[idx].split('=', 2)[1].to_f
+          @argv.delete_at(idx)
+        end
+
+        # --prune-after-days / --days オプションの抽出
+        if (idx = @argv.index('--prune-after-days') || @argv.index('--days'))
+          if (val = @argv[idx + 1])
+            @options[:prune_after_days] = val.to_f
+            @argv.delete_at(idx + 1)
+          end
+          @argv.delete_at(idx)
+        elsif (idx = @argv.find_index { |arg| arg.start_with?('--prune-after-days=', '--days=') })
+          @options[:prune_after_days] = @argv[idx].split('=', 2)[1].to_f
           @argv.delete_at(idx)
         end
 
@@ -1430,6 +1456,80 @@ module Veltrunode
         $stdout.puts '=' * 80
       end
 
+      def execute_cache_prune
+        @current_command = 'cache prune'
+        application = nil
+        begin
+          application = load_application!
+        rescue StandardError
+          # Veltrunodefile が存在しないディレクトリでもデフォルト設定または CLI オプションで実行可能
+        end
+
+        source_dir = if @options[:file] && File.exist?(@options[:file].to_s)
+                       File.dirname(File.expand_path(@options[:file]))
+                     else
+                       Dir.pwd
+                     end
+        source_dir = Dir.pwd if source_dir.empty? || source_dir == '.'
+
+        cache_dir = File.join(source_dir, '.veltrunode', 'cache')
+        cache_config = application.respond_to?(:cache_config) ? application.cache_config : {}
+
+        report = Veltrunode::Build::Cache.prune(
+          cache_dir: cache_dir,
+          cache_config: cache_config,
+          max_size_mb: @options[:max_size_mb],
+          prune_after_days: @options[:prune_after_days],
+          dry_run: @options[:dry_run] || false
+        )
+
+        if @options[:format] == :json
+          output_json(
+            command: 'cache prune',
+            status: 'success',
+            diagnostics: [],
+            data: report.to_h
+          )
+        else
+          print_cache_prune_text(report)
+        end
+
+        EXIT_SUCCESS
+      end
+
+      def print_cache_prune_text(report)
+        title = if report.dry_run?
+                  'Veltrunode Build Cache Prune Report [DRY-RUN]'
+                else
+                  'Veltrunode Build Cache Prune Report'
+                end
+        $stdout.puts '=' * 80
+        $stdout.puts "  #{title}"
+        $stdout.puts '=' * 80
+        $stdout.puts "Cache Directory:      #{report.cache_dir}"
+        $stdout.puts "Max Size Policy:      #{report.max_size_mb} MB (#{format_bytes(report.max_size_bytes)})"
+        $stdout.puts "Expiration Policy:    #{report.prune_after_days} days"
+        $stdout.puts "\nSummary:"
+        $stdout.puts "  Entries Before:     #{report.total_entries_before} (#{format_bytes(report.total_bytes_before)})"
+        $stdout.puts "  Entries After:      #{report.total_entries_after} (#{format_bytes(report.total_bytes_after)})"
+        $stdout.puts "  Pruned Entries:     #{report.pruned_count} " \
+                     "(Expired: #{report.expired_count}, LRU Capacity: #{report.lru_evicted_count})"
+        $stdout.puts "  Freed Space:        #{format_bytes(report.freed_bytes)}"
+
+        if report.pruned_entries.any?
+          header = report.dry_run? ? "\nPrune Candidates:" : "\nPruned Entries:"
+          $stdout.puts header
+          report.pruned_entries.each do |entry|
+            hash_short = entry['content_hash'].to_s[0..11]
+            reason_label = entry['reason'] == 'expired' ? 'EXPIRED' : 'LRU_CAPACITY'
+            $stdout.puts "  - #{hash_short}... [#{reason_label}] #{format_bytes(entry['size_bytes'])} " \
+                         "(last accessed: #{entry['last_accessed_at']})"
+          end
+        end
+
+        $stdout.puts '=' * 80
+      end
+
       def format_bytes(bytes)
         b = bytes.to_i
         if b >= 1_048_576
@@ -1772,6 +1872,7 @@ module Veltrunode
             layer inspect NAME         # Inspect Lambda Layer version
             layer tree [NAME]          # Display ASCII dependency tree of functions, layers, and gems
             layer prune NAME           # Prune old Lambda Layer versions
+            cache prune                # Prune local build cache (.veltrunode/cache) by LRU and expiration
             schedule preview NAME      # Preview future run times for schedule
             tail NAME [NAME2...]       # Stream CloudWatch Logs for Lambda functions in real time
             metrics [NAME]             # Display CloudWatch metrics for Lambda functions
@@ -1795,6 +1896,8 @@ module Veltrunode
             { name: 'layer tree [NAME]',
               description: 'Display ASCII dependency tree of functions, layers, and gems' },
             { name: 'layer prune NAME', description: 'Prune old Lambda Layer versions' },
+            { name: 'cache prune',
+              description: 'Prune local build cache (.veltrunode/cache) by LRU and expiration' },
             { name: 'schedule preview NAME', description: 'Preview future run times for schedule' },
             { name: 'tail NAME [NAME2...]', description: 'Stream CloudWatch Logs for Lambda functions in real time' },
             { name: 'metrics [NAME]', description: 'Display CloudWatch metrics for Lambda functions' }
