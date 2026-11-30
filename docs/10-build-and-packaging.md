@@ -336,3 +336,18 @@ Docker デーモンが利用できない場合、または `--no-docker` が指�
    - Docker デーモンが非存在で `--no-docker` が指定されていない場合、デーモン不要な Rootless ランタイムを自動検出してビルドを実行します。
 3. **ホスト環境での Bundler Packaging / ローカルキャッシュビルド (`vendor/cache`)**:
    - `vendor/cache/*.gem` が存在する場合は `bundle install --local`、それ以外はホスト環境のツールチェーンを用いて依存関係をパッケージングします。
+
+## マルチアーキテクチャ・クロスコンパイルと ELF ヘッダ自動検証
+
+開発環境が Apple Silicon (`arm64`) で本番 Lambda 環境が `x86_64`、またはその逆（`x86_64` 開発機から Graviton `arm64` へのデプロイ）の構成において、アーキテクチャ不一致による実行時エラー（`invalid ELF header` / `exec format error`）をビルド時に自動防止します。
+
+### 自動化される動作 (`Veltrunode::Build::CrossArchVerifier`)
+
+1. **ホスト CPU とターゲットアーキテクチャの不一致自動検知**:
+   - `RbConfig::CONFIG['host_cpu']` からホスト CPU アーキテクチャ（`x86_64` または `arm64`）を検出し、関数・Layer のターゲットアーキテクチャと比較してクロスコンパイルの要否（`cross_compile?`）を自動判定します。
+2. **QEMU / Docker buildx を用いた透過的なクロスビルド実行**:
+   - `ContainerRunner` および `NativeBuilder` / `CustomRuntimeBuilder` では `--platform linux/amd64` または `--platform linux/arm64`（QEMU binfmt_misc 透過エミュレーション）を自動選択します。
+   - `ImageBuilder` では `image { buildx true }` または `use_buildx: true` 指定時に `docker buildx build --platform <linux/amd64|linux/arm64> --load` を用いたマルチアーキテクチャイメージビルドを実行します。
+3. **ビルド結果の ELF ヘッダ（`e_machine`）自動検証**:
+   - ビルド完了後、生成されたネイティブ拡張（`.so`, `.bundle`, `.node`）およびカスタムランタイムの `bootstrap` バイナリの ELF ヘッダ（マジックナンバー `\x7FELF` およびオフセット `0x12` の `e_machine` フィールド: `EM_X86_64 = 0x3E` / `EM_AARCH64 = 0xB7`）を自動検査します。
+   - ターゲットアーキテクチャと異なる ELF バイナリや macOS の Mach-O バイナリが混入していた場合、診断エラー `VLT-BUILD-ARCH-MISMATCH` を送出して不正なパッケージの生成・デプロイをブロックします。

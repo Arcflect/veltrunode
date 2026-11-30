@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'open3'
+require_relative 'cross_arch_verifier'
 require_relative '../validation'
 require_relative '../diagnostics'
 
@@ -16,11 +17,27 @@ module Veltrunode
 
       ROOTLESS_EXECUTABLES = %w[podman nerdctl finch].freeze
 
-      attr_reader :image, :command, :environment, :volume_mounts, :architecture, :workdir, :executable
+      attr_reader :image, :command, :environment, :volume_mounts, :architecture, :host_architecture,
+                  :workdir, :executable
 
       class << self
         def platform_for(architecture)
           PLATFORM_MAP[architecture.to_s.strip.downcase] || 'linux/amd64'
+        end
+
+        def host_architecture(host_cpu: RbConfig::CONFIG['host_cpu'])
+          CrossArchVerifier.host_architecture(host_cpu: host_cpu)
+        end
+
+        def cross_architecture?(target_architecture, host_architecture: nil)
+          CrossArchVerifier.cross_compile?(target_architecture, host_architecture: host_architecture)
+        end
+
+        def qemu_binfmt_command(executable: 'docker')
+          [
+            executable.to_s, 'run', '--rm', '--privileged',
+            'multiarch/qemu-user-static', '--reset', '-p', 'yes'
+          ]
         end
 
         def detect_executable
@@ -69,6 +86,7 @@ module Veltrunode
           environment: {},
           volume_mounts: {},
           architecture: 'x86_64',
+          host_architecture: nil,
           workdir: nil,
           runner_executable: nil
         )
@@ -78,6 +96,7 @@ module Veltrunode
             environment: environment,
             volume_mounts: volume_mounts,
             architecture: architecture,
+            host_architecture: host_architecture,
             workdir: workdir,
             runner_executable: runner_executable
           ).run
@@ -90,6 +109,7 @@ module Veltrunode
         environment: {},
         volume_mounts: {},
         architecture: 'x86_64',
+        host_architecture: nil,
         workdir: nil,
         runner_executable: nil
       )
@@ -99,12 +119,22 @@ module Veltrunode
         @environment = environment.transform_keys(&:to_s).transform_values(&:to_s).freeze
         @volume_mounts = volume_mounts.transform_keys(&:to_s).transform_values(&:to_s).freeze
         @architecture = architecture.to_s.freeze
+        resolved_host = if host_architecture
+                          CrossArchVerifier.normalize_architecture(host_architecture)
+                        else
+                          self.class.host_architecture
+                        end
+        @host_architecture = resolved_host.freeze
         @workdir = workdir ? workdir.to_s.freeze : nil
         freeze
       end
 
       def platform
         self.class.platform_for(@architecture)
+      end
+
+      def cross_compile?
+        self.class.cross_architecture?(@architecture, host_architecture: @host_architecture)
       end
 
       def build_cli_command
@@ -151,6 +181,9 @@ module Veltrunode
           executable: @executable,
           command: cli_cmd,
           platform: platform,
+          host_architecture: @host_architecture,
+          target_architecture: CrossArchVerifier.normalize_architecture(@architecture),
+          cross_compile: cross_compile?,
           stdout: stdout_str,
           stderr: stderr_str,
           status: status.exitstatus

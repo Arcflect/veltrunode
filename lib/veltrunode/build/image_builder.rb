@@ -3,6 +3,7 @@
 require 'digest'
 require 'open3'
 require_relative 'container_runner'
+require_relative 'cross_arch_verifier'
 require_relative 'package_result'
 require_relative '../validation'
 require_relative '../diagnostics'
@@ -13,17 +14,35 @@ module Veltrunode
       PLATFORM_MAP = ContainerRunner::PLATFORM_MAP
 
       class << self
-        def build(function:, source_dir:, runner_executable: nil, command_runner: nil, execute_build: true)
+        def build(
+          function:,
+          source_dir:,
+          runner_executable: nil,
+          command_runner: nil,
+          execute_build: true,
+          use_buildx: nil,
+          host_architecture: nil
+        )
           new(
             function: function,
             source_dir: source_dir,
             runner_executable: runner_executable,
             command_runner: command_runner,
-            execute_build: execute_build
+            execute_build: execute_build,
+            use_buildx: use_buildx,
+            host_architecture: host_architecture
           ).build
         end
 
-        def package(function:, source_dir:, runner_executable: nil, command_runner: nil, execute_build: nil)
+        def package(
+          function:,
+          source_dir:,
+          runner_executable: nil,
+          command_runner: nil,
+          execute_build: nil,
+          use_buildx: nil,
+          host_architecture: nil
+        )
           should_exec = if execute_build.nil?
                           !runner_executable.nil? || !command_runner.nil?
                         else
@@ -34,19 +53,45 @@ module Veltrunode
             source_dir: source_dir,
             runner_executable: runner_executable,
             command_runner: command_runner,
-            execute_build: should_exec
+            execute_build: should_exec,
+            use_buildx: use_buildx,
+            host_architecture: host_architecture
           ).build
         end
       end
 
-      attr_reader :function, :source_dir, :runner_executable, :command_runner, :execute_build
+      attr_reader :function, :source_dir, :runner_executable, :command_runner, :execute_build, :host_architecture
 
-      def initialize(function:, source_dir:, runner_executable: nil, command_runner: nil, execute_build: true)
+      def initialize(
+        function:,
+        source_dir:,
+        runner_executable: nil,
+        command_runner: nil,
+        execute_build: true,
+        use_buildx: nil,
+        host_architecture: nil
+      )
         @function = function
         @source_dir = File.expand_path(source_dir.to_s)
         @runner_executable = runner_executable
         @command_runner = command_runner
         @execute_build = execute_build ? true : false
+        @use_buildx = use_buildx
+        @host_architecture = if host_architecture
+                               CrossArchVerifier.normalize_architecture(host_architecture)
+                             else
+                               CrossArchVerifier.host_architecture
+                             end
+      end
+
+      def cross_compile?
+        CrossArchVerifier.cross_compile?(extract_architecture, host_architecture: @host_architecture)
+      end
+
+      def use_buildx?
+        return @use_buildx ? true : false unless @use_buildx.nil?
+
+        extract_buildx ? true : false
       end
 
       def build
@@ -88,6 +133,8 @@ module Veltrunode
       end
 
       def build_cli_command(dockerfile_path: nil, image_tag: nil)
+        return build_buildx_cli_command(dockerfile_path: dockerfile_path, image_tag: image_tag) if use_buildx?
+
         df_rel = extract_dockerfile
         resolved_df = dockerfile_path || (df_rel ? File.expand_path(df_rel.to_s, @source_dir) : nil)
         fn_name = extract_function_name
@@ -102,21 +149,26 @@ module Veltrunode
         context_dir = File.expand_path(context_rel.to_s, @source_dir)
 
         cmd = [exe, 'build', '--platform', platform]
-        cmd << '-f' << resolved_df if resolved_df
-        cmd << '-t' << resolved_tag
+        append_common_build_flags(cmd, resolved_df: resolved_df, resolved_tag: resolved_tag, context_dir: context_dir)
+      end
 
-        target = extract_target
-        cmd << '--target' << target.to_s if target && !target.to_s.strip.empty?
+      def build_buildx_cli_command(dockerfile_path: nil, image_tag: nil, load_image: true)
+        df_rel = extract_dockerfile
+        resolved_df = dockerfile_path || (df_rel ? File.expand_path(df_rel.to_s, @source_dir) : nil)
+        fn_name = extract_function_name
+        repo = extract_repository || fn_name
+        tag = extract_tag || 'latest'
+        resolved_tag = image_tag || "#{repo}:#{tag}"
 
-        build_args = extract_build_args
-        if build_args.is_a?(Hash)
-          build_args.keys.sort.each do |k|
-            cmd << '--build-arg' << "#{k}=#{build_args[k]}"
-          end
-        end
+        exe = resolve_executable
+        arch = extract_architecture
+        platform = PLATFORM_MAP[arch.to_s] || 'linux/amd64'
+        context_rel = extract_context || '.'
+        context_dir = File.expand_path(context_rel.to_s, @source_dir)
 
-        cmd << context_dir
-        cmd
+        cmd = [exe, 'buildx', 'build', '--platform', platform]
+        cmd << '--load' if load_image
+        append_common_build_flags(cmd, resolved_df: resolved_df, resolved_tag: resolved_tag, context_dir: context_dir)
       end
 
       def calculate_content_hash(dockerfile_path = nil)
@@ -290,6 +342,30 @@ module Veltrunode
         elsif @function.respond_to?(:image) && @function.image.is_a?(Hash)
           @function.image['target'] || @function.image[:target]
         end
+      end
+
+      def extract_buildx
+        return unless @function.respond_to?(:image) && @function.image.is_a?(Hash)
+
+        @function.image['buildx'] || @function.image[:buildx]
+      end
+
+      def append_common_build_flags(cmd, resolved_df:, resolved_tag:, context_dir:)
+        cmd << '-f' << resolved_df if resolved_df
+        cmd << '-t' << resolved_tag
+
+        target = extract_target
+        cmd << '--target' << target.to_s if target && !target.to_s.strip.empty?
+
+        build_args = extract_build_args
+        if build_args.is_a?(Hash)
+          build_args.keys.sort.each do |k|
+            cmd << '--build-arg' << "#{k}=#{build_args[k]}"
+          end
+        end
+
+        cmd << context_dir
+        cmd
       end
     end
   end

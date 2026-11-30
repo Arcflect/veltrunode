@@ -5,6 +5,7 @@ require 'fileutils'
 require 'open3'
 require 'shellwords'
 require_relative 'container_runner'
+require_relative 'cross_arch_verifier'
 require_relative '../validation'
 require_relative '../diagnostics'
 
@@ -123,6 +124,8 @@ module Veltrunode
           FileUtils.cp(@prebuilt_path, File.join(@output_dir, File.basename(@prebuilt_path)))
         end
 
+        CrossArchVerifier.verify_directory!(@output_dir, expected_architecture: @architecture)
+
         digest = calculate_prebuilt_digest(@prebuilt_path)
         {
           strategy: :prebuilt,
@@ -204,6 +207,8 @@ module Veltrunode
             raise ValidationError.new(diag.summary, diagnostics: [diag])
           end
         end
+
+        CrossArchVerifier.verify_directory!(@output_dir, expected_architecture: @architecture)
 
         digest = Digest::SHA256.hexdigest("host:#{RUBY_PLATFORM}:#{@runtime}:#{@architecture}:#{host_cmd.join(' ')}")
         {

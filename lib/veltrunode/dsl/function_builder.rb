@@ -62,6 +62,10 @@ module Veltrunode
           @config[:working_directory] = val
         end
         alias workdir working_directory
+
+        def buildx(val = true) # rubocop:disable Style/OptionalBooleanParameter
+          @config[:buildx] = val ? true : false
+        end
       end
 
       # cargo { ... } / go { ... } / custom_runtime { ... } ブロック用ビルダ
