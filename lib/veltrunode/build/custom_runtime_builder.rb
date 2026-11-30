@@ -6,6 +6,7 @@ require 'open3'
 require 'shellwords'
 require 'tmpdir'
 require_relative 'container_runner'
+require_relative 'cross_arch_verifier'
 require_relative 'deterministic_archiver'
 require_relative 'package_result'
 require_relative 'cache'
@@ -399,6 +400,7 @@ module Veltrunode
         end
 
         File.chmod(0o755, staged_bootstrap)
+        CrossArchVerifier.verify_file!(staged_bootstrap, expected_architecture: @architecture)
         staged_bootstrap
       end
 

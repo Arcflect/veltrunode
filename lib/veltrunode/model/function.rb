@@ -756,6 +756,8 @@ module Veltrunode
         end
         target = raw_image[:target] || raw_image['target']
         result['target'] = target.to_s.strip if target && !target.to_s.strip.empty?
+        buildx_val = raw_image.key?(:buildx) ? raw_image[:buildx] : raw_image['buildx']
+        result['buildx'] = buildx_val ? true : false unless buildx_val.nil?
 
         cmd = raw_image[:command] || raw_image['command'] || raw_image[:Command] || raw_image['Command']
         result['command'] = Array(cmd).flatten.map(&:to_s) if cmd

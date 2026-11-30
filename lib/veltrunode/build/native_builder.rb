@@ -5,6 +5,7 @@ require 'fileutils'
 require 'pathname'
 require 'shellwords'
 require_relative 'container_runner'
+require_relative 'cross_arch_verifier'
 require_relative 'dockerless_builder'
 require_relative '../validation'
 
@@ -63,7 +64,8 @@ module Veltrunode
           no_docker: false,
           prebuilt_path: nil,
           fallback_on_missing_docker: false,
-          command_runner: nil
+          command_runner: nil,
+          host_architecture: nil
         )
           new(
             source_dir: source_dir,
@@ -81,13 +83,15 @@ module Veltrunode
             no_docker: no_docker,
             prebuilt_path: prebuilt_path,
             fallback_on_missing_docker: fallback_on_missing_docker,
-            command_runner: command_runner
+            command_runner: command_runner,
+            host_architecture: host_architecture
           ).build
         end
       end
 
-      attr_reader :source_dir, :output_dir, :runtime, :architecture, :platform, :build_on, :image, :image_digest,
-                  :requirements_path, :package_json_path, :package_lock_path, :layer, :no_docker, :prebuilt_path
+      attr_reader :source_dir, :output_dir, :runtime, :architecture, :host_architecture, :platform, :build_on,
+                  :image, :image_digest, :requirements_path, :package_json_path, :package_lock_path, :layer,
+                  :no_docker, :prebuilt_path
 
       def initialize(
         source_dir:,
@@ -105,12 +109,19 @@ module Veltrunode
         no_docker: false,
         prebuilt_path: nil,
         fallback_on_missing_docker: false,
-        command_runner: nil
+        command_runner: nil,
+        host_architecture: nil
       )
         @source_dir = File.expand_path(source_dir.to_s)
         @output_dir = File.expand_path(output_dir.to_s)
         @runtime = runtime.to_s.freeze
         @architecture = normalize_architecture(architecture)
+        resolved_host = if host_architecture
+                          normalize_architecture(host_architecture)
+                        else
+                          CrossArchVerifier.host_architecture
+                        end
+        @host_architecture = resolved_host.freeze
         @platform = ContainerRunner.platform_for(@architecture).freeze
         @build_on = build_on
         @runner_executable = runner_executable
@@ -129,6 +140,10 @@ module Veltrunode
         validate_output_dir!
 
         freeze
+      end
+
+      def cross_compile?
+        CrossArchVerifier.cross_compile?(@architecture, host_architecture: @host_architecture)
       end
 
       def build
@@ -161,13 +176,18 @@ module Veltrunode
           return run_dockerless_fallback(reason: e.message, prefer_rootless: true)
         end
 
+        verification = CrossArchVerifier.verify_directory!(@output_dir, expected_architecture: @architecture)
+
         {
           image: @image,
           image_digest: @image_digest,
           architecture: @architecture,
+          host_architecture: @host_architecture,
+          cross_compile: cross_compile?,
           platform: @platform,
           output_dir: @output_dir,
           result: result,
+          verified_binaries: verification[:verified_files],
           diagnostics: []
         }
       end
