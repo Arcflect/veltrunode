@@ -53,6 +53,11 @@ CloudFormation の論理ID（Logical ID）は、`Veltrunode::Compiler::LogicalId
 | **S3 Bucket** | `:uploads` | `UploadsBucket` | S3 バケット (`AWS::S3::Bucket`) |
 | **S3 Lambda Permission** | `:convert` (`:uploads`) | `ConvertFunctionUploadsS3Permission` | S3 からの Lambda 呼び出し権限 (`AWS::Lambda::Permission`) |
 | **Dashboard** | `:default` (`:operations`) | `Dashboard` (`OperationsDashboard`) | CloudWatch メトリクスダッシュボード (`AWS::CloudWatch::Dashboard`) |
+| **CodeDeploy Application** | (アプリ共通) | `ServerlessDeploymentApplication` | CodeDeploy Lambda アプリケーション (`AWS::CodeDeploy::Application`) |
+| **CodeDeploy DeploymentGroup** | `:api` | `ApiFunctionDeploymentGroup` | CodeDeploy デプロイメントグループ (`AWS::CodeDeploy::DeploymentGroup`) |
+| **CodeDeploy Service Role** | (アプリ共通) | `CodeDeployServiceRole` | CodeDeploy サービスロール (`AWS::IAM::Role`) |
+| **Lambda Version** | `:api` | `ApiFunctionVersion` | Lambda バージョン (`AWS::Lambda::Version`) |
+| **Lambda Alias** | `:api` (`live`) | `ApiFunctionAliasLive` | トラフィックシフト対象 Lambda エイリアス (`AWS::Lambda::Alias`) |
 
 ## CloudWatch アラームのコンパイルと通知パラメータ (CloudWatch Alarms Compilation)
 
@@ -406,6 +411,48 @@ Application レベルで `dashboard` を設定した場合、`Veltrunode::Compil
   - 値: `https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards/dashboard/${Dashboard}`
 - **CLI デプロイ出力**:
   `veltrunode deploy` の実行完了時に、コンソールへ `Dashboard URL: https://...` を表示します（JSON 出力時は `data.dashboard_url` に含まれます）。
+
+## AWS CodeDeploy カナリア / リニアデプロイのコンパイル (`deployment_preference` Compilation)
+
+Lambda 関数で `deployment_preference`（または `defaults` ブロックでの指定）を設定した場合、`Veltrunode::Compiler::CloudFormation::CodeDeployCompiler` により段階的トラフィックシフトと CloudWatch Alarm 連動自動ロールバックのための CloudFormation リソース群が自動生成されます。
+
+### DSL 設定例 (`Veltrunodefile`)
+
+```ruby
+Veltrunode.application "payments-service" do
+  aws region: "ap-northeast-1"
+  stage :prod
+  runtime ruby: "3.3"
+
+  function :charge, deployment_preference: {
+    type: "Canary10Percent5Minutes",
+    alarms: %i[errors duration],
+    hooks: { pre_traffic: :pre_check, post_traffic: :post_check }
+  } do
+    handler "charge.handler"
+    alarms do
+      errors threshold: 1
+      duration threshold_ratio: 0.8
+    end
+  end
+end
+```
+
+### 自動生成される CloudFormation リソース
+
+- **`AWS::CodeDeploy::Application`** (`ServerlessDeploymentApplication`):
+  - `ComputePlatform: 'Lambda'` としてアプリケーション内で 1 つ自動生成されます。
+- **`AWS::IAM::Role`** (`CodeDeployServiceRole`、カスタム `role` 未指定時):
+  - `codedeploy.amazonaws.com` からの AssumeRole ポリシーと `AWSCodeDeployRoleForLambda` 管理ポリシーを付与します。`pre_traffic` / `post_traffic` フックが指定されている場合は対象フック関数への `lambda:InvokeFunction` 権限も自動付与されます。
+- **`AWS::Lambda::Version`** (`#{FunctionName}Version`) および **`AWS::Lambda::Alias`** (`#{FunctionName}Alias#{AliasName}`):
+  - `DeletionPolicy: 'Retain'` 付きのバージョンと、トラフィック制御対象エイリアス（デフォルト名: `live`）を生成します。
+  - エイリアスには `UpdatePolicy.CodeDeployLambdaAliasUpdate`（`ApplicationName`, `DeploymentGroupName`, 任意の `BeforeAllowTrafficHook` / `AfterAllowTrafficHook`）が自動設定されます。
+- **`AWS::CodeDeploy::DeploymentGroup`** (`#{FunctionName}DeploymentGroup`):
+  - `DeploymentConfigName`: プリセット名から `CodeDeployDefault.LambdaCanary10Percent5Minutes` / `CodeDeployDefault.LambdaLinear10PercentEvery1Minute` 等へ正規化出力されます。
+  - `DeploymentStyle`: `{ DeploymentOption: 'WITH_TRAFFIC_CONTROL', DeploymentType: 'BLUE_GREEN' }`。
+  - **CloudWatch Alarm 連動と自動ロールバック**:
+    - `AlarmConfiguration`: `Enabled: true`、`Alarms` 配列に指定されたアラーム（関数内アラーム論理IDへの `Ref` 参照、外部アラーム名、または `ref(:...)` パラメータ参照）を展開します。
+    - `AutoRollbackConfiguration`: `Enabled: true`、アラーム指定時は `Events: ['DEPLOYMENT_FAILURE', 'DEPLOYMENT_STOP_ON_ALARM', 'DEPLOYMENT_STOP_ON_REQUEST']` を自動構成し、デプロイ中のアラーム発報時に自動で旧バージョンへロールバックします。
 
 ## 変更セット (Change Sets)
 

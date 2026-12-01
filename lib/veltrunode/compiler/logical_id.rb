@@ -223,6 +223,16 @@ module Veltrunode
           for_function_url(name)
         when :function_url_permission
           for_function_url_permission(name)
+        when :codedeploy_application
+          for_codedeploy_application(name)
+        when :codedeploy_role
+          for_codedeploy_role(name)
+        when :deployment_group
+          for_deployment_group(name)
+        when :function_version
+          for_function_version(name)
+        when :function_alias
+          for_function_alias(name)
         else
           suffix = pascalize(type)
           base = pascalize(name)
@@ -743,6 +753,64 @@ module Veltrunode
 
         fn_id = for_function(function_name)
         "#{fn_id}UrlPermission"
+      end
+
+      # CodeDeploy Application (AWS::CodeDeploy::Application) の論理IDを生成します
+      #
+      # @param name [String, Symbol, nil] アプリケーション識別子 (デフォルト: ServerlessDeploymentApplication)
+      # @return [String] 論理ID
+      def for_codedeploy_application(name = nil)
+        base = pascalize(name)
+        return 'ServerlessDeploymentApplication' if base.empty? || base == 'Default'
+        return base if base.end_with?('DeploymentApplication')
+
+        "#{base}DeploymentApplication"
+      end
+
+      # CodeDeploy サービスロール (AWS::IAM::Role) の論理IDを生成します
+      #
+      # @param name [String, Symbol, nil] 識別子 (デフォルト: CodeDeployServiceRole)
+      # @return [String] 論理ID
+      def for_codedeploy_role(name = nil)
+        base = pascalize(name)
+        return 'CodeDeployServiceRole' if base.empty? || base == 'Default'
+        return base if base.end_with?('CodeDeployServiceRole')
+
+        "#{base}CodeDeployServiceRole"
+      end
+
+      # CodeDeploy DeploymentGroup (AWS::CodeDeploy::DeploymentGroup) の論理IDを生成します
+      #
+      # @param function_name [String, Symbol] 関数シンボリック名 (例: :api)
+      # @return [String] 論理ID (例: "ApiFunctionDeploymentGroup")
+      def for_deployment_group(function_name)
+        base = pascalize(function_name)
+        return base if base.end_with?('DeploymentGroup')
+
+        "#{for_function(function_name)}DeploymentGroup"
+      end
+
+      # Lambda Version (AWS::Lambda::Version) の論理IDを生成します
+      #
+      # @param function_name [String, Symbol] 関数シンボリック名 (例: :api)
+      # @return [String] 論理ID (例: "ApiFunctionVersion")
+      def for_function_version(function_name)
+        base = pascalize(function_name)
+        return base if base.end_with?('FunctionVersion')
+
+        "#{for_function(function_name)}Version"
+      end
+
+      # Lambda Alias (AWS::Lambda::Alias) の論理IDを生成します
+      #
+      # @param function_name [String, Symbol] 関数シンボリック名 (例: :api)
+      # @param alias_name [String, Symbol] エイリアス名 (例: 'live')
+      # @return [String] 論理ID (例: "ApiFunctionAliasLive")
+      def for_function_alias(function_name, alias_name = 'live')
+        fn_id = for_function(function_name)
+        alias_part = pascalize(alias_name)
+        alias_part = 'Live' if alias_part.empty?
+        "#{fn_id}Alias#{alias_part}"
       end
     end
   end
