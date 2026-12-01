@@ -26,6 +26,7 @@ require_relative 'event_rule_compiler'
 require_relative 'http_api_compiler'
 require_relative 'rest_api_compiler'
 require_relative 'function_url_compiler'
+require_relative 'code_deploy_compiler'
 require_relative '../../graph/resource_graph'
 require_relative '../../version'
 
@@ -238,6 +239,10 @@ module Veltrunode
                   'Type' => 'String'
                 }
               end
+            end
+
+            if fn.respond_to?(:deployment_preference?) && fn.deployment_preference?
+              register_deployment_preference_parameters(fn.deployment_preference, params)
             end
 
             next unless fn.respond_to?(:subscription_filters) && fn.subscription_filters
@@ -542,6 +547,10 @@ module Veltrunode
             resources.merge!(url_res)
           end
 
+          # 5.1. Compile CodeDeploy Canary / Linear Deployment Resources
+          codedeploy_res = CodeDeployCompiler.compile(fn_nodes, context: context)
+          resources.merge!(codedeploy_res)
+
           # 6. Compile Schedules (Role, Schedule) and top-level EventBridge Rules
           sched_nodes = extract_collection(:schedules)
           sched_nodes.each do |sched|
@@ -621,6 +630,22 @@ module Veltrunode
               'Value' => { 'Ref' => fn_id },
               'Export' => { 'Name' => { 'Fn::Sub' => "${AWS::StackName}-#{fn_id}Name" } }
             }
+
+            if fn.respond_to?(:deployment_preference?) && fn.deployment_preference?
+              pref = fn.deployment_preference
+              alias_id = CodeDeployCompiler.alias_logical_id_for(fn_name, pref.alias_name)
+              dg_id = CodeDeployCompiler.deployment_group_logical_id_for(fn_name)
+              outputs["#{alias_id}Arn"] = {
+                'Description' => "Alias ARN for #{fn_name} (#{pref.alias_name})",
+                'Value' => { 'Ref' => alias_id },
+                'Export' => { 'Name' => { 'Fn::Sub' => "${AWS::StackName}-#{alias_id}Arn" } }
+              }
+              outputs[dg_id] = {
+                'Description' => "CodeDeploy DeploymentGroup for #{fn_name}",
+                'Value' => { 'Ref' => dg_id },
+                'Export' => { 'Name' => { 'Fn::Sub' => "${AWS::StackName}-#{dg_id}" } }
+              }
+            end
 
             next unless fn.respond_to?(:function_url?) && fn.function_url?
 
@@ -1100,6 +1125,28 @@ module Veltrunode
             return nil if str.start_with?('arn:aws:')
 
             str
+          end
+        end
+
+        def register_deployment_preference_parameters(pref, params)
+          role_param = resolve_s3_bucket_param_key(pref.role)
+          if role_param && !params.key?(role_param)
+            params[role_param] = {
+              'Description' => "CodeDeploy service role ARN for #{role_param}",
+              'Type' => 'String'
+            }
+          end
+
+          Array(pref.alarms).each do |alarm_ref|
+            next unless !alarm_ref.is_a?(Symbol) && alarm_ref.respond_to?(:name)
+
+            alarm_param = LogicalId.pascalize(alarm_ref.name)
+            next if alarm_param.empty? || params.key?(alarm_param)
+
+            params[alarm_param] = {
+              'Description' => "CloudWatch Alarm name for #{alarm_param}",
+              'Type' => 'String'
+            }
           end
         end
       end

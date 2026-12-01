@@ -213,12 +213,72 @@ module Veltrunode
         alias flags build_flags
       end
 
+      # deployment_preference { ... } ブロック用ビルダ
+      class DeploymentPreferenceBlockBuilder < BaseBuilder
+        attr_reader :config
+
+        def initialize(initial = {})
+          super()
+          @config = initial.dup
+        end
+
+        def type(val)
+          @config[:type] = val
+        end
+
+        def alias_name(val)
+          @config[:alias_name] = val
+        end
+        alias alias alias_name
+
+        def alarms(*vals)
+          @config[:alarms] = ((@config[:alarms] || []) + vals.flatten.compact).uniq
+        end
+        alias alarm alarms
+
+        def hooks(hash)
+          @config[:hooks] = (@config[:hooks] || {}).merge(hash) if hash.is_a?(Hash)
+        end
+
+        def pre_traffic(val)
+          @config[:pre_traffic] = val
+        end
+
+        def post_traffic(val)
+          @config[:post_traffic] = val
+        end
+
+        def role(val)
+          @config[:role] = val
+        end
+
+        def auto_rollback(val = true) # rubocop:disable Style/OptionalBooleanParameter
+          @config[:auto_rollback] = val ? true : false
+        end
+
+        def rollback_events(*vals)
+          @config[:rollback_events] = vals.flatten.compact
+        end
+
+        def ignore_poll_alarm_failure(val = true) # rubocop:disable Style/OptionalBooleanParameter
+          @config[:ignore_poll_alarm_failure] = val ? true : false
+        end
+
+        def trigger_configurations(*vals)
+          @config[:trigger_configurations] = vals.flatten.compact
+        end
+
+        def enabled(val = true) # rubocop:disable Style/OptionalBooleanParameter
+          @config[:enabled] = val ? true : false
+        end
+      end
+
       attr_reader :inline_mounts
 
       def initialize(logical_name, runtime_default: nil, architecture_default: :x86_64, architecture_explicit: false,
                      tracing_default: nil, insights_default: nil, async_invoke_default: nil, alarms_default: nil,
                      event_sources_default: nil, function_url_default: nil, mounts_default: nil, image_default: nil,
-                     custom_runtime_default: nil, node_bundle_default: nil)
+                     custom_runtime_default: nil, node_bundle_default: nil, deployment_preference_default: nil)
         super()
         @logical_name = logical_name.to_s
         @handler = nil
@@ -249,9 +309,11 @@ module Veltrunode
         @image = nil
         @custom_runtime = nil
         @node_bundle = nil
+        @deployment_preference = nil
         image(image_default) unless image_default.nil?
         custom_runtime(custom_runtime_default) unless custom_runtime_default.nil?
         bundle(node_bundle_default) unless node_bundle_default.nil?
+        deployment_preference(deployment_preference_default) unless deployment_preference_default.nil?
         apply_event_sources_default(event_sources_default) if event_sources_default
         add_mount_entries(mounts_default) if mounts_default
       end
@@ -793,6 +855,54 @@ module Veltrunode
       end
       alias amazon_mq mq
 
+      def deployment_preference(type_or_opts = nil, **kwargs, &)
+        if type_or_opts == false
+          @deployment_preference = nil
+          return
+        end
+
+        base = if @deployment_preference.is_a?(Hash)
+                 @deployment_preference.dup
+               elsif @deployment_preference.is_a?(Model::DeploymentPreference)
+                 {
+                   type: @deployment_preference.type,
+                   alias_name: @deployment_preference.alias_name,
+                   alarms: @deployment_preference.alarms,
+                   hooks: @deployment_preference.hooks,
+                   role: @deployment_preference.role,
+                   auto_rollback: @deployment_preference.auto_rollback,
+                   rollback_events: @deployment_preference.rollback_events,
+                   ignore_poll_alarm_failure: @deployment_preference.ignore_poll_alarm_failure,
+                   trigger_configurations: @deployment_preference.trigger_configurations,
+                   enabled: @deployment_preference.enabled
+                 }
+               else
+                 {}
+               end
+
+        case type_or_opts
+        when Model::DeploymentPreference
+          @deployment_preference = type_or_opts
+          return unless block_given? || !kwargs.empty?
+        when Hash
+          base.merge!(type_or_opts)
+        when String, Symbol
+          base[:type] = type_or_opts
+        end
+        base.merge!(kwargs) unless kwargs.empty?
+
+        if block_given?
+          block_builder = DeploymentPreferenceBlockBuilder.new(base)
+          block_builder.instance_eval(&)
+          base = block_builder.config
+        end
+
+        return if base.empty?
+
+        @deployment_preference = base
+      end
+      alias canary deployment_preference
+
       def build
         apply_alarms_default(@alarms_default) if !@alarms_disabled && @alarms_builder.nil? && @alarms_default
 
@@ -825,7 +935,8 @@ module Veltrunode
           function_url: @function_url,
           image: @image,
           custom_runtime: @custom_runtime,
-          bundle: @node_bundle
+          bundle: @node_bundle,
+          deployment_preference: @deployment_preference
         )
       end
 

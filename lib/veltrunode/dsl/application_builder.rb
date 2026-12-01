@@ -98,6 +98,9 @@ module Veltrunode
         @runtime_defaults[:async_invoke] = defaults_builder.async_invoke_config if defaults_builder.async_invoke_config
         @runtime_defaults[:alarms] = defaults_builder.alarms_config if defaults_builder.alarms_config
         @runtime_defaults[:function_url] = defaults_builder.function_url_config if defaults_builder.function_url_config
+        if defaults_builder.deployment_preference_config
+          @runtime_defaults[:deployment_preference] = defaults_builder.deployment_preference_config
+        end
         if defaults_builder.event_sources_config
           @runtime_defaults[:event_sources] = defaults_builder.event_sources_config
         end
@@ -175,9 +178,14 @@ module Veltrunode
                    image: nil, container_image: nil,
                    custom_runtime: nil, cargo: nil, rust: nil, go: nil, binary: nil, bootstrap: nil,
                    entry: nil, bundle: nil, esbuild: nil, bun: nil, sourcemap: nil, source_map: nil,
-                   minify: nil, external: nil, **, &)
+                   minify: nil, external: nil, deployment_preference: nil, **, &)
         alarms_cfg = alarms.nil? ? @runtime_defaults[:alarms] : alarms
         fn_url_cfg = function_url.nil? ? @runtime_defaults[:function_url] : function_url
+        deploy_pref_cfg = if deployment_preference.nil?
+                            @runtime_defaults[:deployment_preference]
+                          else
+                            deployment_preference
+                          end
         img_cfg = image.nil? ? container_image : image
         custom_rt_cfg = resolve_custom_runtime_arg(
           custom_runtime: custom_runtime,
@@ -223,7 +231,8 @@ module Veltrunode
           mounts_default: mounts_cfg,
           image_default: img_cfg,
           custom_runtime_default: custom_rt_cfg,
-          node_bundle_default: node_bundle_cfg
+          node_bundle_default: node_bundle_cfg,
+          deployment_preference_default: deploy_pref_cfg
         )
         builder.instance_eval(&) if block_given?
         @function_builders << builder
@@ -579,7 +588,7 @@ module Veltrunode
 
     class DefaultsBuilder < BaseBuilder
       attr_reader :logs_config, :tags_config, :tracing_config, :insights_config, :async_invoke_config, :alarms_config,
-                  :event_sources_config, :function_url_config, :architecture_config
+                  :event_sources_config, :function_url_config, :architecture_config, :deployment_preference_config
 
       def initialize
         super
@@ -592,6 +601,7 @@ module Veltrunode
         @event_sources_config = nil
         @function_url_config = nil
         @architecture_config = nil
+        @deployment_preference_config = nil
       end
 
       def architecture(arch)
@@ -769,6 +779,32 @@ module Veltrunode
       def tags(hash = {})
         @tags_config.merge!(hash)
       end
+
+      def deployment_preference(type_or_opts = nil, **kwargs, &)
+        if type_or_opts == false
+          @deployment_preference_config = nil
+          return
+        end
+
+        base = case type_or_opts
+               when Hash
+                 type_or_opts.dup
+               when String, Symbol
+                 { type: type_or_opts }
+               else
+                 {}
+               end
+        base.merge!(kwargs) unless kwargs.empty?
+
+        if block_given?
+          block_builder = FunctionBuilder::DeploymentPreferenceBlockBuilder.new(base)
+          block_builder.instance_eval(&)
+          base = block_builder.config
+        end
+
+        @deployment_preference_config = base unless base.empty?
+      end
+      alias canary deployment_preference
     end
   end
 end
