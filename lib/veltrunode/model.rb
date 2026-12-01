@@ -30,6 +30,7 @@ require_relative 'model/event_source'
 require_relative 'model/http_api'
 require_relative 'model/rest_api'
 require_relative 'model/function_url'
+require_relative 'model/deployment_preference'
 
 module Veltrunode
   module Model
@@ -55,4 +56,5 @@ module Veltrunode
   RestApi = Model::RestApi
   RestMethod = Model::RestMethod
   FunctionUrl = Model::FunctionUrl
+  DeploymentPreference = Model::DeploymentPreference
 end

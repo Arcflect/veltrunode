@@ -5,6 +5,7 @@ require_relative 'async_invoke_config'
 require_relative 'efs_mount'
 require_relative 'event_source'
 require_relative 'function_url'
+require_relative 'deployment_preference'
 
 module Veltrunode
   module Model
@@ -12,7 +13,7 @@ module Veltrunode
       attr_reader :handler, :runtime, :logical_name, :architecture, :memory, :timeout, :ephemeral_storage,
                   :environment, :vpc_reference, :layers, :mounts, :iam_capabilities, :concurrency, :logging,
                   :alarms, :subscription_filters, :tracing, :insights, :async_invoke, :event_sources, :function_url,
-                  :image, :custom_runtime, :node_bundle
+                  :image, :custom_runtime, :node_bundle, :deployment_preference
 
       alias efs_mounts mounts
       alias container_image image
@@ -61,7 +62,8 @@ module Veltrunode
         sourcemap: nil,
         source_map: nil,
         minify: nil,
-        external: nil
+        external: nil,
+        deployment_preference: nil
       )
         name_val = positional_logical_name || logical_name
         validate_logical_name!(name_val)
@@ -115,6 +117,7 @@ module Veltrunode
         @event_sources = normalize_event_sources(event_sources, rule: rule, rules: rules)
         @function_url = normalize_function_url(function_url)
         @image = normalize_image(image.nil? ? container_image : image)
+        @deployment_preference = normalize_deployment_preference(deployment_preference)
 
         freeze if @handler || @runtime || @image || @custom_runtime || @node_bundle
       end
@@ -206,6 +209,11 @@ module Veltrunode
         !@function_url.nil?
       end
       alias function_url_enabled? function_url?
+
+      def deployment_preference?
+        !@deployment_preference.nil? && @deployment_preference.enabled?
+      end
+      alias canary_deployment? deployment_preference?
 
       def image?
         !@image.nil? && !@image.empty?
@@ -1209,6 +1217,12 @@ module Veltrunode
 
       def normalize_function_url(val)
         FunctionUrl.from(val)
+      rescue ArgumentError => e
+        raise ValidationError, e.message
+      end
+
+      def normalize_deployment_preference(val)
+        DeploymentPreference.from(val)
       rescue ArgumentError => e
         raise ValidationError, e.message
       end
