@@ -185,10 +185,13 @@ module Veltrunode
 
         # 4. Compile CloudFormation Template (reused layers are skipped from LayerVersion resources)
         template_path = File.join(output_dir, 'template.yml')
+        cfn_context = { reused_layers: reused_layers_map }
+        fn_code_hashes = build_function_code_hashes_map(function_results)
+        cfn_context[:function_code_hashes] = fn_code_hashes unless fn_code_hashes.empty?
         template_data = Compiler::CloudFormation.generate(
           application,
           output_path: template_path,
-          context: { reused_layers: reused_layers_map }
+          context: cfn_context
         )
 
         # 5. Generate SBOM (CycloneDX)
@@ -256,6 +259,20 @@ module Veltrunode
           (layer[:name] || layer['name']).to_s
         else
           layer.to_s
+        end
+      end
+
+      def build_function_code_hashes_map(function_results)
+        Array(function_results).each_with_object({}) do |res, memo|
+          next unless res.respond_to?(:function_name)
+
+          fn_name = res.function_name.to_s
+          next if fn_name.empty?
+
+          entry = {}
+          entry[:content_hash] = res.content_hash.to_s if res.respond_to?(:content_hash) && res.content_hash
+          entry[:sha256] = res.sha256.to_s if res.respond_to?(:sha256) && res.sha256
+          memo[fn_name] = entry unless entry.empty?
         end
       end
 

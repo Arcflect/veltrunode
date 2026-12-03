@@ -793,12 +793,18 @@ module Veltrunode
       # Lambda Version (AWS::Lambda::Version) の論理IDを生成します
       #
       # @param function_name [String, Symbol] 関数シンボリック名 (例: :api)
-      # @return [String] 論理ID (例: "ApiFunctionVersion")
-      def for_function_version(function_name)
+      # @param code_hash [String, nil] コードハッシュ (指定時は先頭10文字をサフィックス付与しデプロイごとに新バージョンを発行)
+      # @return [String] 論理ID (例: "ApiFunctionVersion" または "ApiFunctionVersionA1b2c3d4e5")
+      def for_function_version(function_name, code_hash: nil)
         base = pascalize(function_name)
-        return base if base.end_with?('FunctionVersion')
+        version_base = base.end_with?('FunctionVersion') ? base : "#{for_function(function_name)}Version"
+        return version_base if code_hash.nil?
 
-        "#{for_function(function_name)}Version"
+        sanitized = code_hash.to_s.gsub(/[^a-zA-Z0-9]/, '')
+        return version_base if sanitized.empty?
+
+        short_hash = sanitized[0, 10]
+        "#{version_base}#{short_hash[0].upcase}#{short_hash[1..]}"
       end
 
       # Lambda Alias (AWS::Lambda::Alias) の論理IDを生成します

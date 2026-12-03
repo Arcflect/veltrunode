@@ -31,6 +31,7 @@ require_relative 'model/http_api'
 require_relative 'model/rest_api'
 require_relative 'model/function_url'
 require_relative 'model/deployment_preference'
+require_relative 'model/function_alias'
 
 module Veltrunode
   module Model
@@ -57,4 +58,5 @@ module Veltrunode
   RestMethod = Model::RestMethod
   FunctionUrl = Model::FunctionUrl
   DeploymentPreference = Model::DeploymentPreference
+  FunctionAlias = Model::FunctionAlias
 end
