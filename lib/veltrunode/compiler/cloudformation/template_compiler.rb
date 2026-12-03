@@ -26,6 +26,7 @@ require_relative 'event_rule_compiler'
 require_relative 'http_api_compiler'
 require_relative 'rest_api_compiler'
 require_relative 'function_url_compiler'
+require_relative 'alias_compiler'
 require_relative 'code_deploy_compiler'
 require_relative '../../graph/resource_graph'
 require_relative '../../version'
@@ -540,6 +541,12 @@ module Veltrunode
               resources.merge!(eic_res)
             end
 
+            # Lambda Version and Alias with RoutingConfig (AWS::Lambda::Version, AWS::Lambda::Alias)
+            if (fn.respond_to?(:versioning?) && fn.versioning?) || (fn.respond_to?(:aliases?) && fn.aliases?)
+              alias_res = AliasCompiler.compile(fn, context: context)
+              resources.merge!(alias_res)
+            end
+
             # Function URL (AWS::Lambda::Url and AWS::Lambda::Permission)
             next unless fn.respond_to?(:function_url?) && fn.function_url?
 
@@ -630,6 +637,17 @@ module Veltrunode
               'Value' => { 'Ref' => fn_id },
               'Export' => { 'Name' => { 'Fn::Sub' => "${AWS::StackName}-#{fn_id}Name" } }
             }
+
+            if fn.respond_to?(:aliases?) && fn.aliases?
+              Array(fn.aliases).each do |alias_obj|
+                alias_id = AliasCompiler.alias_logical_id_for(fn_name, alias_obj.name)
+                outputs["#{alias_id}Arn"] = {
+                  'Description' => "Alias ARN for #{fn_name} (#{alias_obj.name})",
+                  'Value' => { 'Ref' => alias_id },
+                  'Export' => { 'Name' => { 'Fn::Sub' => "${AWS::StackName}-#{alias_id}Arn" } }
+                }
+              end
+            end
 
             if fn.respond_to?(:deployment_preference?) && fn.deployment_preference?
               pref = fn.deployment_preference

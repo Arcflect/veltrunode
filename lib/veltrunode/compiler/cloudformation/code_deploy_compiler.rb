@@ -46,8 +46,8 @@ module Veltrunode
             LogicalId.for_deployment_group(function_name)
           end
 
-          def version_logical_id_for(function_name)
-            LogicalId.for_function_version(function_name)
+          def version_logical_id_for(function_name, code_hash: nil)
+            LogicalId.for_function_version(function_name, code_hash: code_hash)
           end
 
           def alias_logical_id_for(function_name, alias_name = Model::DeploymentPreference::DEFAULT_ALIAS_NAME)
@@ -82,7 +82,8 @@ module Veltrunode
             pref = fn.deployment_preference
             fn_name = extract_function_name(fn)
             fn_id = FunctionCompiler.logical_id_for(fn_name)
-            ver_id = self.class.version_logical_id_for(fn_name)
+            code_hash = resolve_code_hash(fn_name)
+            ver_id = self.class.version_logical_id_for(fn_name, code_hash: code_hash)
             alias_id = self.class.alias_logical_id_for(fn_name, pref.alias_name)
             dg_id = self.class.deployment_group_logical_id_for(fn_name)
 
@@ -318,6 +319,20 @@ module Veltrunode
 
         def extract_function_name(fn)
           fn.respond_to?(:logical_name) ? fn.logical_name.to_s : fn.to_s
+        end
+
+        def resolve_code_hash(fn_name)
+          hashes_map = @context[:function_code_hashes] || @context['function_code_hashes']
+          return nil unless hashes_map.is_a?(Hash)
+
+          entry = hashes_map[fn_name] || hashes_map[fn_name.to_sym]
+          case entry
+          when Hash
+            val = entry[:content_hash] || entry['content_hash'] || entry[:sha256] || entry['sha256']
+            val && !val.to_s.strip.empty? ? val.to_s.strip : nil
+          when String
+            entry.strip.empty? ? nil : entry.strip
+          end
         end
 
         def freeze_hash(hash)

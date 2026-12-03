@@ -56,8 +56,8 @@ CloudFormation の論理ID（Logical ID）は、`Veltrunode::Compiler::LogicalId
 | **CodeDeploy Application** | (アプリ共通) | `ServerlessDeploymentApplication` | CodeDeploy Lambda アプリケーション (`AWS::CodeDeploy::Application`) |
 | **CodeDeploy DeploymentGroup** | `:api` | `ApiFunctionDeploymentGroup` | CodeDeploy デプロイメントグループ (`AWS::CodeDeploy::DeploymentGroup`) |
 | **CodeDeploy Service Role** | (アプリ共通) | `CodeDeployServiceRole` | CodeDeploy サービスロール (`AWS::IAM::Role`) |
-| **Lambda Version** | `:api` | `ApiFunctionVersion` | Lambda バージョン (`AWS::Lambda::Version`) |
-| **Lambda Alias** | `:api` (`live`) | `ApiFunctionAliasLive` | トラフィックシフト対象 Lambda エイリアス (`AWS::Lambda::Alias`) |
+| **Lambda Version** | `:api` | `ApiFunctionVersion` / `ApiFunctionVersion<Hash>` | コードハッシュ連動 Lambda バージョン (`AWS::Lambda::Version`) |
+| **Lambda Alias** | `:api` (`live`, `current`) | `ApiFunctionAliasLive` / `ApiFunctionAliasCurrent` | トラフィック重み付け (`RoutingConfig`) 対象 Lambda エイリアス (`AWS::Lambda::Alias`) |
 
 ## CloudWatch アラームのコンパイルと通知パラメータ (CloudWatch Alarms Compilation)
 
@@ -453,6 +453,43 @@ end
   - **CloudWatch Alarm 連動と自動ロールバック**:
     - `AlarmConfiguration`: `Enabled: true`、`Alarms` 配列に指定されたアラーム（関数内アラーム論理IDへの `Ref` 参照、外部アラーム名、または `ref(:...)` パラメータ参照）を展開します。
     - `AutoRollbackConfiguration`: `Enabled: true`、アラーム指定時は `Events: ['DEPLOYMENT_FAILURE', 'DEPLOYMENT_STOP_ON_ALARM', 'DEPLOYMENT_STOP_ON_REQUEST']` を自動構成し、デプロイ中のアラーム発報時に自動で旧バージョンへロールバックします。
+
+## Lambda バージョニングとエイリアス・トラフィック重み付けのコンパイル (`AWS::Lambda::Version` / `AWS::Lambda::Alias`)
+
+Lambda 関数で `versioning true`、`auto_publish_alias :live`、または `lambda_alias` ブロックを設定した場合、`Veltrunode::Compiler::CloudFormation::AliasCompiler` によりコードハッシュに連動したバージョン自動発行およびエイリアスの重み付けトラフィック分散（`RoutingConfig`）がコンパイルされます。
+
+### DSL 設定例 (`Veltrunodefile`)
+
+```ruby
+Veltrunode.application "checkout-service" do
+  aws region: "ap-northeast-1"
+  stage :prod
+  runtime ruby: "3.3"
+
+  function :checkout do
+    handler "checkout.handler"
+
+    # 常に最新発行バージョンへ自動更新されるエイリアス
+    lambda_alias :current
+
+    # 既存バージョン 4 に 90%、新しく発行したバージョンに 10% を配分するカナリアエイリアス
+    lambda_alias :live do
+      description "Production live alias (10% canary)"
+      base_version "4"
+      canary_percent 10 # または canary_weight 0.1
+    end
+  end
+end
+```
+
+### 自動生成される CloudFormation リソース
+
+- **コードハッシュに基づく `AWS::Lambda::Version` 自動発行**:
+  - `Build::Pipeline` から各関数の `content_hash` / `sha256` がコンパイラコンテキストへ渡され、論理IDが `#{FunctionName}Version#{CodeHash10}`（例: `CheckoutFunctionVersionA1b2c3d4e5`）として決定論的に生成されます。
+  - コードが変更されるたびに新しい論理IDのバージョンリソースが発行され、旧バージョンは `DeletionPolicy: 'Retain'` により安全に保持されます。また、ZIP パッケージの SHA-256 ダイジェストから Base64 エンコードされた `CodeSha256` プロパティが出力されます。
+- **エイリアス（`live`, `current` 等）の自動更新と `RoutingConfig` 制御 (`AWS::Lambda::Alias`)**:
+  - 通常のエイリアス（`current` 等）は `FunctionVersion: { 'Fn::GetAtt' => [VersionLogicalId, 'Version'] }` として、デプロイごとに新バージョンへ自動更新されます。
+  - カナリアトラフィック重み付け（`base_version` + `canary_percent` / `canary_weight`、または `additional_version_weights`）を設定した場合は、`Properties.RoutingConfig.AdditionalVersionWeights` に `{ 'FunctionVersion' => ..., 'FunctionWeight' => 0.1 }` が展開され、安全にトラフィックを段階配分できます。
 
 ## 変更セット (Change Sets)
 
