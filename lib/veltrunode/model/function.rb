@@ -6,6 +6,7 @@ require_relative 'efs_mount'
 require_relative 'event_source'
 require_relative 'function_url'
 require_relative 'deployment_preference'
+require_relative 'function_alias'
 
 module Veltrunode
   module Model
@@ -13,7 +14,7 @@ module Veltrunode
       attr_reader :handler, :runtime, :logical_name, :architecture, :memory, :timeout, :ephemeral_storage,
                   :environment, :vpc_reference, :layers, :mounts, :iam_capabilities, :concurrency, :logging,
                   :alarms, :subscription_filters, :tracing, :insights, :async_invoke, :event_sources, :function_url,
-                  :image, :custom_runtime, :node_bundle, :deployment_preference
+                  :image, :custom_runtime, :node_bundle, :deployment_preference, :aliases, :versioning
 
       alias efs_mounts mounts
       alias container_image image
@@ -63,7 +64,11 @@ module Veltrunode
         source_map: nil,
         minify: nil,
         external: nil,
-        deployment_preference: nil
+        deployment_preference: nil,
+        aliases: [],
+        alias_name: nil,
+        auto_publish_alias: nil,
+        versioning: nil
       )
         name_val = positional_logical_name || logical_name
         validate_logical_name!(name_val)
@@ -118,6 +123,8 @@ module Veltrunode
         @function_url = normalize_function_url(function_url)
         @image = normalize_image(image.nil? ? container_image : image)
         @deployment_preference = normalize_deployment_preference(deployment_preference)
+        @aliases = normalize_aliases(aliases, alias_name: alias_name, auto_publish_alias: auto_publish_alias)
+        @versioning = normalize_versioning(versioning)
 
         freeze if @handler || @runtime || @image || @custom_runtime || @node_bundle
       end
@@ -214,6 +221,21 @@ module Veltrunode
         !@deployment_preference.nil? && @deployment_preference.enabled?
       end
       alias canary_deployment? deployment_preference?
+
+      def aliases?
+        !@aliases.empty?
+      end
+
+      def versioning?
+        return false if @versioning == false
+        return true if @versioning == true || @versioning.is_a?(Hash)
+
+        aliases?
+      end
+
+      def auto_publish_version?
+        versioning? || aliases? || deployment_preference?
+      end
 
       def image?
         !@image.nil? && !@image.empty?
@@ -1225,6 +1247,36 @@ module Veltrunode
         DeploymentPreference.from(val)
       rescue ArgumentError => e
         raise ValidationError, e.message
+      end
+
+      def normalize_aliases(raw_aliases, alias_name: nil, auto_publish_alias: nil)
+        items = []
+        list = raw_aliases.is_a?(Array) ? raw_aliases : [raw_aliases]
+        list.compact.each do |entry|
+          next if entry == false
+
+          items << FunctionAlias.from(entry)
+        end
+
+        [alias_name, auto_publish_alias].compact.each do |name_or_cfg|
+          next if name_or_cfg == false
+
+          parsed = FunctionAlias.from(name_or_cfg)
+          items << parsed if parsed && items.none? { |a| a.name == parsed.name }
+        end
+
+        items.compact.freeze
+      rescue ArgumentError => e
+        raise ValidationError, e.message
+      end
+
+      def normalize_versioning(val)
+        return nil if val.nil?
+        return false if val == false
+        return true if val == true
+        return freeze_hash(val) if val.is_a?(Hash)
+
+        raise ValidationError, "Invalid versioning configuration: #{val.class}"
       end
 
       def validate_broker_event_sources(context, diagnostics)

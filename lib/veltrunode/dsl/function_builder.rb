@@ -273,12 +273,77 @@ module Veltrunode
         end
       end
 
+      # lambda_alias { ... } / function_alias { ... } ブロック用ビルダ
+      class AliasBlockBuilder < BaseBuilder
+        attr_reader :config
+
+        def initialize(initial = {})
+          super()
+          @config = initial.dup
+        end
+
+        def name(val)
+          @config[:name] = val
+        end
+
+        def description(val)
+          @config[:description] = val
+        end
+
+        def function_version(val)
+          @config[:function_version] = val
+        end
+        alias version function_version
+
+        def base_version(val)
+          @config[:base_version] = val
+        end
+        alias previous_version base_version
+
+        def canary_weight(val)
+          @config[:canary_weight] = val
+        end
+        alias new_version_weight canary_weight
+
+        def canary_percent(val)
+          @config[:canary_percent] = val
+        end
+
+        def additional_version_weights(val)
+          @config[:additional_version_weights] = val
+        end
+        alias routing_config additional_version_weights
+        alias weights additional_version_weights
+
+        def route_weight(version, weight)
+          @config[:additional_version_weights] ||= []
+          @config[:additional_version_weights] << { version: version, weight: weight }
+        end
+
+        def provisioned_concurrency(val)
+          @config[:provisioned_concurrency] = val
+        end
+
+        def version_description(val)
+          @config[:version_description] = val
+        end
+
+        def retain_version(val = true) # rubocop:disable Style/OptionalBooleanParameter
+          @config[:retain_version] = val ? true : false
+        end
+
+        def code_hash(val)
+          @config[:code_hash] = val
+        end
+      end
+
       attr_reader :inline_mounts
 
       def initialize(logical_name, runtime_default: nil, architecture_default: :x86_64, architecture_explicit: false,
                      tracing_default: nil, insights_default: nil, async_invoke_default: nil, alarms_default: nil,
                      event_sources_default: nil, function_url_default: nil, mounts_default: nil, image_default: nil,
-                     custom_runtime_default: nil, node_bundle_default: nil, deployment_preference_default: nil)
+                     custom_runtime_default: nil, node_bundle_default: nil, deployment_preference_default: nil,
+                     aliases_default: nil, versioning_default: nil)
         super()
         @logical_name = logical_name.to_s
         @handler = nil
@@ -310,10 +375,13 @@ module Veltrunode
         @custom_runtime = nil
         @node_bundle = nil
         @deployment_preference = nil
+        @aliases = []
+        @versioning = versioning_default
         image(image_default) unless image_default.nil?
         custom_runtime(custom_runtime_default) unless custom_runtime_default.nil?
         bundle(node_bundle_default) unless node_bundle_default.nil?
         deployment_preference(deployment_preference_default) unless deployment_preference_default.nil?
+        apply_aliases_default(aliases_default) if aliases_default
         apply_event_sources_default(event_sources_default) if event_sources_default
         add_mount_entries(mounts_default) if mounts_default
       end
@@ -903,6 +971,54 @@ module Veltrunode
       end
       alias canary deployment_preference
 
+      def versioning(val = true, **kwargs) # rubocop:disable Style/OptionalBooleanParameter
+        @versioning = if val == false
+                        false
+                      elsif val.is_a?(Hash)
+                        val.merge(kwargs)
+                      elsif !kwargs.empty?
+                        kwargs.merge(enabled: val ? true : false)
+                      else
+                        val ? true : false
+                      end
+      end
+
+      def lambda_alias(name_or_opts = nil, **kwargs, &)
+        if name_or_opts == false
+          @aliases.clear
+          return
+        end
+
+        opts = case name_or_opts
+               when Model::FunctionAlias
+                 @aliases.reject! { |a| a.name == name_or_opts.name }
+                 @aliases << name_or_opts
+                 return
+               when Hash
+                 name_or_opts.dup
+               when String, Symbol
+                 { name: name_or_opts }
+               else
+                 { name: Model::FunctionAlias::DEFAULT_ALIAS_NAME }
+               end
+        opts.merge!(kwargs) unless kwargs.empty?
+
+        if block_given?
+          block_builder = AliasBlockBuilder.new(opts)
+          block_builder.instance_eval(&)
+          opts = block_builder.config
+        end
+
+        built = Model::FunctionAlias.from(opts)
+        return unless built
+
+        @aliases.reject! { |a| a.name == built.name }
+        @aliases << built
+      end
+      alias function_alias lambda_alias
+      alias auto_publish_alias lambda_alias
+      alias traffic_shifting lambda_alias
+
       def build
         apply_alarms_default(@alarms_default) if !@alarms_disabled && @alarms_builder.nil? && @alarms_default
 
@@ -936,7 +1052,9 @@ module Veltrunode
           image: @image,
           custom_runtime: @custom_runtime,
           bundle: @node_bundle,
-          deployment_preference: @deployment_preference
+          deployment_preference: @deployment_preference,
+          aliases: @aliases,
+          versioning: @versioning
         )
       end
 
@@ -1004,6 +1122,13 @@ module Veltrunode
         list = default_cfg.is_a?(Array) ? default_cfg : [default_cfg]
         list.each do |cfg|
           event_source(cfg)
+        end
+      end
+
+      def apply_aliases_default(default_cfg)
+        list = default_cfg.is_a?(Array) ? default_cfg : [default_cfg]
+        list.compact.each do |cfg|
+          lambda_alias(cfg)
         end
       end
 

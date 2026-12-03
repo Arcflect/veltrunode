@@ -178,7 +178,8 @@ module Veltrunode
                    image: nil, container_image: nil,
                    custom_runtime: nil, cargo: nil, rust: nil, go: nil, binary: nil, bootstrap: nil,
                    entry: nil, bundle: nil, esbuild: nil, bun: nil, sourcemap: nil, source_map: nil,
-                   minify: nil, external: nil, deployment_preference: nil, **, &)
+                   minify: nil, external: nil, deployment_preference: nil,
+                   aliases: nil, alias_name: nil, auto_publish_alias: nil, versioning: nil, **, &)
         alarms_cfg = alarms.nil? ? @runtime_defaults[:alarms] : alarms
         fn_url_cfg = function_url.nil? ? @runtime_defaults[:function_url] : function_url
         deploy_pref_cfg = if deployment_preference.nil?
@@ -186,6 +187,8 @@ module Veltrunode
                           else
                             deployment_preference
                           end
+        aliases_cfg = combine_aliases_defaults(aliases, alias_name, auto_publish_alias)
+        versioning_cfg = versioning.nil? ? @runtime_defaults[:versioning] : versioning
         img_cfg = image.nil? ? container_image : image
         custom_rt_cfg = resolve_custom_runtime_arg(
           custom_runtime: custom_runtime,
@@ -232,7 +235,9 @@ module Veltrunode
           image_default: img_cfg,
           custom_runtime_default: custom_rt_cfg,
           node_bundle_default: node_bundle_cfg,
-          deployment_preference_default: deploy_pref_cfg
+          deployment_preference_default: deploy_pref_cfg,
+          aliases_default: aliases_cfg,
+          versioning_default: versioning_cfg
         )
         builder.instance_eval(&) if block_given?
         @function_builders << builder
@@ -412,6 +417,20 @@ module Veltrunode
           end
         end
         items.empty? ? nil : items
+      end
+
+      def combine_aliases_defaults(aliases, alias_name, auto_publish_alias)
+        list = []
+        [aliases, alias_name, auto_publish_alias].each do |entry|
+          next if entry.nil? || entry == false
+
+          if entry.is_a?(Array)
+            list.concat(entry)
+          else
+            list << entry
+          end
+        end
+        list.empty? ? nil : list
       end
 
       def combine_event_source_defaults(es_cfg, rule_cfg, kinesis_cfg = nil, msk: nil, mq: nil)
