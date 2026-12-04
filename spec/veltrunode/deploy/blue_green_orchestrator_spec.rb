@@ -1,7 +1,9 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'stringio'
 require 'veltrunode/dsl'
+require 'veltrunode/cli'
 require 'veltrunode/deploy/pipeline'
 require 'veltrunode/deploy/blue_green_orchestrator'
 
@@ -526,6 +528,68 @@ RSpec.describe Veltrunode::Deploy::BlueGreenOrchestrator do
       expect(result.target_stage).to eq('prod-green')
       expect(result.pruned_stage).to eq('prod-blue')
       expect(result.to_h['blue_green']['pruned']).to be true
+    end
+  end
+
+  describe 'CLI deploy integration' do
+    let(:stdout) { StringIO.new }
+    let(:stderr) { StringIO.new }
+
+    before do
+      allow($stdout).to receive(:puts) { |val| stdout.puts(val) }
+      allow($stdout).to receive(:print) { |val| stdout.print(val) }
+      allow($stdout).to receive(:flush)
+      allow($stderr).to receive(:puts) { |val| stderr.puts(val) }
+      allow(Veltrunode::SettingsLoader).to receive(:load).and_return(application)
+    end
+
+    it 'passes --active-stage and --no-prune options and renders Blue/Green summary in text and JSON' do
+      bg_result = Veltrunode::Deploy::BlueGreenResult.new(
+        status: :success,
+        exit_code: 0,
+        message: "Blue/Green deployment succeeded: traffic switched to 'billing-api-prod-green' (green).",
+        previous_color: 'blue',
+        previous_stage: 'prod-blue',
+        previous_stack_name: 'billing-api-prod-blue',
+        target_color: 'green',
+        target_stage: 'prod-green',
+        target_stack_name: 'billing-api-prod-green',
+        health_check_results: [
+          Veltrunode::Deploy::HealthCheckResult.new(
+            name: 'http:GET /health',
+            type: 'http',
+            passed: true,
+            attempts: 1,
+            message: 'HTTP GET returned 200'
+          )
+        ],
+        traffic_switched: true,
+        pruned: false
+      )
+
+      captured_opts = nil
+      allow(Veltrunode::Deploy::Pipeline).to receive(:execute) do |_app, **kwargs|
+        captured_opts = kwargs[:options]
+        bg_result
+      end
+
+      code_text = Veltrunode::CLI::Router.run(['deploy', '--active-stage', 'blue', '--no-prune'])
+      expect(code_text).to eq(0)
+      expect(captured_opts[:active_stage]).to eq('blue')
+      expect(captured_opts[:no_prune]).to be true
+      expect(stdout.string).to include('Blue/Green Deployment Summary:')
+      expect(stdout.string).to include('billing-api-prod-green (green)')
+      expect(stdout.string).to include('Health Check [PASS]')
+      expect(stdout.string).to include('retained (billing-api-prod-blue)')
+
+      stdout.truncate(0)
+      stdout.rewind
+      code_json = Veltrunode::CLI::Router.run(['deploy', '--active-stage=blue', '--format', 'json'])
+      expect(code_json).to eq(0)
+      parsed = JSON.parse(stdout.string)
+      expect(parsed['status']).to eq('success')
+      expect(parsed['data']['blue_green']['target_color']).to eq('green')
+      expect(parsed['data']['blue_green']['traffic_switched']).to be true
     end
   end
 end
