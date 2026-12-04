@@ -32,6 +32,7 @@ require_relative 'model/rest_api'
 require_relative 'model/function_url'
 require_relative 'model/deployment_preference'
 require_relative 'model/function_alias'
+require_relative 'model/blue_green'
 
 module Veltrunode
   module Model
@@ -59,4 +60,5 @@ module Veltrunode
   FunctionUrl = Model::FunctionUrl
   DeploymentPreference = Model::DeploymentPreference
   FunctionAlias = Model::FunctionAlias
+  BlueGreen = Model::BlueGreen
 end

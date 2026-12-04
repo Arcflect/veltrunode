@@ -79,6 +79,10 @@ module Veltrunode
           data['dashboard'] = @application.dashboard.to_h
         end
 
+        if @application.respond_to?(:blue_green?) && @application.blue_green?
+          data['blue_green'] = @application.blue_green.to_h
+        end
+
         if @sbom_path && !@sbom_path.strip.empty?
           rel_sbom = File.basename(@sbom_path)
           data['sbom_path'] = rel_sbom
