@@ -22,7 +22,8 @@ module Veltrunode
                   :http_api,
                   :http_apis,
                   :rest_api,
-                  :rest_apis
+                  :rest_apis,
+                  :blue_green
 
       def initialize(
         positional_name = nil,
@@ -46,7 +47,8 @@ module Veltrunode
         http_api: nil,
         http_apis: [],
         rest_api: nil,
-        rest_apis: []
+        rest_apis: [],
+        blue_green: nil
       )
         app_name = positional_name || name
         validate!(name: app_name, region: region, stage: stage)
@@ -76,8 +78,38 @@ module Veltrunode
         @http_api = @http_apis.first
         @rest_apis = resolve_http_apis(rest_api, rest_apis)
         @rest_api = @rest_apis.first
+        @blue_green = blue_green
 
         freeze
+      end
+
+      def blue_green?
+        !@blue_green.nil? && @blue_green.enabled?
+      end
+
+      def with_stage(new_stage, extra_tags: {})
+        merged_tags = @tags.merge(extra_tags || {})
+        self.class.new(
+          name: @name,
+          region: @region,
+          stage: new_stage,
+          account_constraint: @account_constraint,
+          artifact_bucket: @artifact_bucket,
+          cache_config: @cache_config,
+          runtime_defaults: @runtime_defaults,
+          functions: @functions,
+          layers: @layers,
+          schedules: @schedules,
+          rules: @rules,
+          mounts: @mounts,
+          security_groups: @security_groups,
+          policies: @policies,
+          tags: merged_tags,
+          dashboard: @dashboard,
+          http_apis: @http_apis,
+          rest_apis: @rest_apis,
+          blue_green: @blue_green
+        )
       end
 
       def http_api?

@@ -198,8 +198,46 @@ module Veltrunode
         end
 
         validate_efs_replication_invariants(diagnostics)
+        validate_blue_green_invariants(diagnostics)
 
         diagnostics
+      end
+
+      def validate_blue_green_invariants(diagnostics)
+        return unless application.respond_to?(:blue_green?) && application.blue_green?
+
+        bg = application.blue_green
+        fn_names = Array(application.functions).map { |fn| fn.logical_name.to_s }
+
+        unless bg.health_checks?
+          diagnostics << Diagnostics::Diagnostic.new(
+            code: 'VLT-DSL-BG-NO-HEALTHCHECK',
+            severity: :warning,
+            summary: 'Blue/Green deployment is enabled without any pre-switch health_check hooks.',
+            suggested_action: 'Define at least one health_check (http, invoke, command, or verify) ' \
+                              'to validate the standby environment before traffic switching.',
+            evidence: {
+              'blue_stage' => bg.blue_stage,
+              'green_stage' => bg.green_stage
+            }
+          )
+        end
+
+        bg.health_checks.each do |hc|
+          next unless hc.lambda?
+          next if fn_names.include?(hc.function.to_s)
+
+          diagnostics << Diagnostics::Diagnostic.new(
+            code: 'VLT-REF-BG-FUNCTION',
+            severity: :error,
+            summary: "Blue/Green health_check '#{hc.name}' references unknown function '#{hc.function}'.",
+            suggested_action: "Define function :#{hc.function} in the application or update the health_check target.",
+            evidence: {
+              'health_check' => hc.name,
+              'function' => hc.function
+            }
+          )
+        end
       end
 
       def validate_efs_replication_invariants(diagnostics)

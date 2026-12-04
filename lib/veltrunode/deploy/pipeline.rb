@@ -119,6 +119,17 @@ module Veltrunode
       end
 
       def execute
+        if blue_green_enabled?
+          return BlueGreenOrchestrator.execute(
+            application,
+            source_dir: source_dir,
+            options: options,
+            on_progress: on_progress,
+            on_plan: on_plan,
+            prompter: prompter
+          )
+        end
+
         guard_diags = []
 
         # 1. バリデーション
@@ -202,6 +213,12 @@ module Veltrunode
       end
 
       private
+
+      def blue_green_enabled?
+        return false if options[:blue_green_sub_deploy] || options[:blue_green] == false
+
+        application.respond_to?(:blue_green?) && application.blue_green?
+      end
 
       def step_validate!
         diagnostics = Veltrunode::Validation::Engine.run(application, source_dir: source_dir)
@@ -382,3 +399,5 @@ module Veltrunode
     end
   end
 end
+
+require_relative 'blue_green_orchestrator'

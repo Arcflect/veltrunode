@@ -734,6 +734,82 @@ end
 - **`deletion_policy` / `update_replace_policy` / `deletion_protection`**: `AWS::EFS::FileSystem` の削除保護設定。デフォルトで `DeletionPolicy: 'Retain'` および `UpdateReplacePolicy: 'Retain'` が適用され、スタック削除や置換による意図しないデータ消失を防止します（`deletion_protection: false` または `:delete`, `:snapshot` で変更可能）。
 - **Lambda 関数との自動関連付け**: `function` 内で `mount :shared_storage` を宣言するだけで、`FileSystemConfigs`、`VpcConfig`（`SubnetIds` / `SecurityGroupIds`）、`DependsOn`（アクセスポイントおよび全マウントターゲット）、および IAM 実行ロール権限が完全自動で配線されます。
 
+## Blue/Green デプロイメント設定 (Blue/Green Deployment)
+
+大規模なデータベースマイグレーションや破壊的変更を伴うリリースにおいて、ダウンタイムや切り戻しリスクを最小化するため、Application レベルで `blue_green` ブロックを定義できます。稼働中（Active）環境を無傷のまま保持しつつ待機（Standby）環境を並行展開し、事前検証（スモークテスト／健全性確認フック）がすべて通過した後にのみトラフィックを切り替え、切り替え完了後に旧環境を自動クリーンアップ（Prune）します。
+
+```ruby
+Veltrunode.application "billing-api" do
+  aws region: "ap-northeast-1", account: "123456789012"
+  stage :prod
+
+  function :api do
+    handler "api.handler"
+    runtime "ruby3.3"
+  end
+
+  function :health do
+    handler "health.handler"
+    runtime "ruby3.3"
+  end
+
+  blue_green do
+    # Blue / Green のステージ名構成（省略時は stage に応じて "prod-blue" / "prod-green" を自動導出）
+    blue_stage "prod-blue"
+    green_stage "prod-green"
+    active_stage :blue # 省略時は既存スタックまたは --active-stage オプションから自動検出
+
+    # トラフィック切り替え前に待機環境へ実行する健全性確認フック（スモークテスト）
+    health_check do
+      http "/health", expect_status: 200, expect_body: { "ok" => true }, retries: 3, interval: 5, timeout: 10
+      invoke :health, payload: { check: "db_migration" }, expect_status: 200
+      command "bundle exec rspec spec/smoke"
+      verify :custom_endpoint_check do |ctx|
+        !ctx[:outputs]["ApiEndpoint"].nil?
+      end
+    end
+
+    # トラフィック切り替え戦略（:alias / :route53 / :api_gateway / :custom）
+    traffic_switch strategy: :alias, target_alias: :live, function: :api
+
+    # 切り替え完了後の旧環境自動クリーンアップ（デフォルト: true）
+    auto_prune true
+    prune_delay_seconds 0
+  end
+end
+```
+
+### 簡易指定・ハッシュ指定
+
+```ruby
+Veltrunode.application "orders-api" do
+  stage :prod
+
+  # デフォルト構成（prod-blue / prod-green, strategy: :alias, auto_prune: true）
+  blue_green true
+
+  # またはハッシュ形式での個別指定
+  # blue_green blue_stage: "prod-blue", green_stage: "prod-green", auto_prune: false
+end
+```
+
+### パラメータ仕様
+
+- **`blue_stage` / `green_stage`**（エイリアス: `blue`, `green`）: Blue 環境および Green 環境のステージ名。省略時はアプリケーションの `stage`（または `stage_prefix`）から `"#{stage}-blue"` / `"#{stage}-green"` が自動構成されます。同一のステージ名は指定できません。
+- **`active_stage`**（エイリアス: `active`）: 現在本番トラフィックを処理している環境（`:blue` / `:green`、または対応するステージ名）。省略時はデプロイ実行時に既存スタックまたは CLI オプション `--active-stage` から自動判定され、初回デプロイ時は `:blue` へ展開されます。
+- **`health_check`**（エイリアス: `smoke_test`, `pre_switch_hook`, `before_switch`）: トラフィック切り替え前に新展開（Standby）環境に対して実行される検証フック群。以下の 4 種別をサポートし、1 つでも失敗した場合はトラフィック切り替えと旧環境 Prune を即時中止します（診断コード `VLT-CFN-BG-HEALTHCHECK`）。
+  - **`http`**: HTTP/HTTPS リクエスト検証。相対パス指定時は新スタックの `Outputs`（`ApiEndpoint` / `HttpApiEndpoint` / `FunctionUrl` 等）と自動結合されます。`method`, `headers`, `body`, `expect_status`（整数/配列/Range）, `expect_body`（文字列/Regexp/JSON Hash）, `retries`, `interval`, `timeout` を指定可能。
+  - **`invoke`**（エイリアス: `lambda_invoke`, `function`）: 新環境に展開された Lambda 関数のテスト呼び出し。存在しない関数名を参照した場合は `validate` 時に `VLT-REF-BG-FUNCTION` エラーを報告します。
+  - **`command`**（エイリアス: `shell`, `run`）: スモークテスト用シェルコマンドの実行。環境変数 `VELTRUNODE_TARGET_COLOR`, `VELTRUNODE_TARGET_STAGE`, `VELTRUNODE_TARGET_STACK`, `VELTRUNODE_OUTPUTS_JSON` が自動注入されます。
+  - **`verify`**（エイリアス: `custom`, `check`）: 任意の Ruby ブロックにデプロイコンテキスト `ctx` を渡して検証を実行。
+- **`traffic_switch`**（エイリアス: `switch`, `routing`）: 健全性確認通過後のトラフィック切り替え方式。
+  - `strategy: :alias`（デフォルト）: Lambda エイリアス（`target_alias`, デフォルト `'live'`）を新環境バージョンへ更新。
+  - `strategy: :route53`: Route53 レコード（`hosted_zone_id`, `record_name` 必須）を新環境エンドポイントへ切り替え。
+  - `strategy: :api_gateway`: API Gateway ステージ（`api_gateway_stage`）を新環境へ切り替え。
+  - `strategy: :custom`（またはブロック指定）: 任意のカスタム切り替えハンドラを実行。
+- **`auto_prune`**（エイリアス: `prune`, `prune_old_environment`）: トラフィック切り替え完了後に旧環境スタックを自動削除するかどうか（デフォルト: `true`）。`retain_previous_stack true` または CLI の `--no-prune` / `--keep-old` で旧環境を保持できます。
+- **`prune_delay_seconds`**（エイリアス: `prune_delay`）: トラフィック切り替え完了後、旧環境を削除するまでに待機する猶予秒数（デフォルト: `0`）。
+
 ## エスケープハッチ (Escape Hatch)
 
 初期フェーズ以降に、管理された `cloudformation_patch` 機能が導入される予定です（設計方針の詳細は [ADR-0003](adr/0003-cloudformation-patch-escape-hatch.md) を参照）。これは、既存の論理リソースをターゲットにし、スキーマ検証およびセキュリティポリシー検証を通過する必要があります。テンプレート全体の任意の置き換えはサポートされません。

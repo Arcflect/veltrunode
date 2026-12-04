@@ -15,6 +15,7 @@ require_relative 'dsl/http_api_builder'
 require_relative 'dsl/rest_api_builder'
 require_relative 'dsl/function_url_builder'
 require_relative 'dsl/cache_builder'
+require_relative 'dsl/blue_green_builder'
 require_relative 'dsl/application_builder'
 
 module Veltrunode

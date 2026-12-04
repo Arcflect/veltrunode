@@ -9,6 +9,7 @@ require_relative 'logs_builder'
 require_relative 'dashboard_builder'
 require_relative 'http_api_builder'
 require_relative 'rest_api_builder'
+require_relative 'blue_green_builder'
 require_relative '../model/application'
 require_relative '../model/stage_policy'
 
@@ -35,6 +36,7 @@ module Veltrunode
         @dashboard_builder = nil
         @http_api_builders = []
         @rest_api_builders = []
+        @blue_green_builder = nil
       end
 
       def cache(config = nil, remote: nil, max_size_mb: nil, prune_after_days: nil, **kwargs, &)
@@ -344,6 +346,26 @@ module Veltrunode
         builder
       end
 
+      def blue_green(arg = true, **kwargs, &) # rubocop:disable Style/OptionalBooleanParameter
+        if arg == false
+          @blue_green_builder = nil
+          return
+        end
+
+        opts = kwargs.dup
+        opts.merge!(arg) if arg.is_a?(Hash)
+
+        if opts.key?(:enabled) && opts[:enabled] == false
+          @blue_green_builder = nil
+          return
+        end
+
+        builder = BlueGreenBuilder.new(**opts)
+        builder.instance_eval(&) if block_given?
+        @blue_green_builder = builder
+      end
+      alias blue_green_deployment blue_green
+
       def build
         app_arch = @runtime_defaults[:architecture]
         if app_arch
@@ -399,7 +421,8 @@ module Veltrunode
           tags: @tags,
           dashboard: @dashboard_builder&.build,
           http_apis: http_apis,
-          rest_apis: rest_apis
+          rest_apis: rest_apis,
+          blue_green: @blue_green_builder&.build(default_base_stage: @stage)
         )
       end
 

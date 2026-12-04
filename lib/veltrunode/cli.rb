@@ -309,6 +309,25 @@ module Veltrunode
           @argv.delete_at(idx)
         end
 
+        # --active-stage オプションの抽出 (Blue/Green)
+        if (idx = @argv.index('--active-stage'))
+          if (val = @argv[idx + 1])
+            @options[:active_stage] = val
+            @argv.delete_at(idx + 1)
+          end
+          @argv.delete_at(idx)
+        elsif (idx = @argv.find_index { |arg| arg.start_with?('--active-stage=') })
+          @options[:active_stage] = @argv[idx].split('=', 2)[1]
+          @argv.delete_at(idx)
+        end
+
+        # --no-prune / --keep-old フラグの抽出 (Blue/Green)
+        if @argv.include?('--no-prune') || @argv.include?('--keep-old')
+          @options[:no_prune] = true
+          @argv.delete('--no-prune')
+          @argv.delete('--keep-old')
+        end
+
         # --period オプションの抽出
         if (idx = @argv.index('--period'))
           if (val = @argv[idx + 1])
@@ -700,10 +719,12 @@ module Veltrunode
             }
             data['dashboard_url'] = dashboard_url if dashboard_url
             data['outputs'] = result.outputs if result.respond_to?(:outputs) && result.outputs && !result.outputs.empty?
+            data['blue_green'] = result.blue_green_summary if result.respond_to?(:blue_green_summary)
             data['warnings_count'] = warnings.size unless warnings.empty?
             output_json_success(data, warnings)
           else
             output_deploy_diagnostics(result.diagnostics)
+            output_blue_green_summary(result) if result.respond_to?(:blue_green_summary)
             $stdout.puts result.message
             $stdout.puts "Dashboard URL: #{dashboard_url}" if dashboard_url
           end
@@ -711,14 +732,16 @@ module Veltrunode
         else
           errors = result.diagnostics.select { |d| d.severity == :error }
           if @options[:format] == :json
+            err_data = {
+              'errors_count' => errors.size,
+              'warnings_count' => result.diagnostics.count { |d| d.severity == :warning }
+            }
+            err_data['blue_green'] = result.blue_green_summary if result.respond_to?(:blue_green_summary)
             output_json_error(
               result.message,
               result.exit_code,
               result.diagnostics,
-              data: {
-                'errors_count' => errors.size,
-                'warnings_count' => result.diagnostics.count { |d| d.severity == :warning }
-              }
+              data: err_data
             )
           else
             result.diagnostics.each do |diag|
@@ -728,11 +751,34 @@ module Veltrunode
                 $stdout.puts "  Suggested action: #{diag.suggested_action}"
               end
             end
+            output_blue_green_summary(result) if result.respond_to?(:blue_green_summary)
             # rubocop:disable-next Style/StderrPuts
             $stderr.puts result.message
           end
           result.exit_code
         end
+      end
+
+      def output_blue_green_summary(result)
+        bg = result.blue_green_summary
+        $stdout.puts 'Blue/Green Deployment Summary:'
+        $stdout.puts "  Target Environment:   #{bg['target_stack_name']} (#{bg['target_color']})"
+        if bg['previous_stack_name']
+          $stdout.puts "  Previous Environment: #{bg['previous_stack_name']} (#{bg['previous_color']})"
+        end
+        Array(bg['health_checks']).each do |hc|
+          mark = hc['passed'] ? '[PASS]' : '[FAIL]'
+          $stdout.puts "  Health Check #{mark} #{hc['name']} (#{hc['attempts']} attempt(s)): #{hc['message']}"
+        end
+        $stdout.puts "  Traffic Switched:     #{bg['traffic_switched'] ? 'yes' : 'no'}"
+        prune_label = if bg['pruned']
+                        "pruned (#{bg['pruned_stack_name']})"
+                      elsif bg['previous_stack_name']
+                        "retained (#{bg['previous_stack_name']})"
+                      else
+                        'n/a (initial deployment)'
+                      end
+        $stdout.puts "  Old Environment:      #{prune_label}"
       end
 
       def output_deploy_diagnostics(diagnostics)
@@ -1856,6 +1902,8 @@ module Veltrunode
             --no-follow              Do not stream logs, print existing events and exit
             --region <region>        AWS region for API calls
             --stage <stage>          Stage name for deployment/lookup
+            --active-stage <color>   Explicit active color/stage for Blue/Green deploy (blue|green)
+            --no-prune               Retain previous environment after Blue/Green traffic switch
             --period <duration>      Time period for metrics (e.g. 1h, 24h, 7d, default: 24h)
 
           Commands:
