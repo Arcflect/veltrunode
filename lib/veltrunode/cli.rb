@@ -328,6 +328,19 @@ module Veltrunode
           @argv.delete('--keep-old')
         end
 
+        # --skip-hooks / --no-hooks フラグの抽出 (Deploy Hooks)
+        if @argv.include?('--skip-hooks') || @argv.include?('--no-hooks')
+          @options[:skip_hooks] = true
+          @argv.delete('--skip-hooks')
+          @argv.delete('--no-hooks')
+        end
+
+        # --no-rollback フラグの抽出 (Deploy Hooks)
+        if @argv.include?('--no-rollback')
+          @options[:no_rollback] = true
+          @argv.delete('--no-rollback')
+        end
+
         # --period オプションの抽出
         if (idx = @argv.index('--period'))
           if (val = @argv[idx + 1])
@@ -694,12 +707,25 @@ module Veltrunode
                        "#{event.resource_status}#{reason}"
         end
 
+        on_hook = lambda do |phase, hook, hook_result|
+          next if @options[:format] == :json
+
+          if phase == :start
+            $stdout.puts "[HOOK] [#{hook.event}] Running '#{hook.name}'..."
+          elsif hook_result
+            mark = hook_result.success? ? 'PASS' : 'FAIL'
+            $stdout.puts "[HOOK] [#{hook.event}] [#{mark}] #{hook.name} (#{hook_result.duration_ms}ms): " \
+                         "#{hook_result.message}"
+          end
+        end
+
         result = Veltrunode::Deploy::Pipeline.execute(
           application,
           source_dir: source_dir,
           options: @options,
           on_plan: on_plan,
-          on_progress: on_progress
+          on_progress: on_progress,
+          on_hook: on_hook
         )
 
         handle_deploy_result(result)
@@ -720,11 +746,13 @@ module Veltrunode
             data['dashboard_url'] = dashboard_url if dashboard_url
             data['outputs'] = result.outputs if result.respond_to?(:outputs) && result.outputs && !result.outputs.empty?
             data['blue_green'] = result.blue_green_summary if result.respond_to?(:blue_green_summary)
+            attach_hook_json_data(data, result)
             data['warnings_count'] = warnings.size unless warnings.empty?
             output_json_success(data, warnings)
           else
             output_deploy_diagnostics(result.diagnostics)
             output_blue_green_summary(result) if result.respond_to?(:blue_green_summary)
+            output_deploy_hooks_summary(result)
             $stdout.puts result.message
             $stdout.puts "Dashboard URL: #{dashboard_url}" if dashboard_url
           end
@@ -737,6 +765,7 @@ module Veltrunode
               'warnings_count' => result.diagnostics.count { |d| d.severity == :warning }
             }
             err_data['blue_green'] = result.blue_green_summary if result.respond_to?(:blue_green_summary)
+            attach_hook_json_data(err_data, result)
             output_json_error(
               result.message,
               result.exit_code,
@@ -752,11 +781,39 @@ module Veltrunode
               end
             end
             output_blue_green_summary(result) if result.respond_to?(:blue_green_summary)
+            output_deploy_hooks_summary(result)
             # rubocop:disable-next Style/StderrPuts
             $stderr.puts result.message
           end
           result.exit_code
         end
+      end
+
+      def attach_hook_json_data(data, result)
+        if result.respond_to?(:hook_results) && !Array(result.hook_results).empty?
+          data['hook_results'] = result.hook_results.map(&:to_h)
+        end
+        return unless result.respond_to?(:rollback_performed?) && result.rollback_performed?
+
+        data['rollback_performed'] = true
+        data['rollback_details'] = result.rollback_details if result.rollback_details
+      end
+
+      def output_deploy_hooks_summary(result)
+        has_hooks = result.respond_to?(:hook_results) && !Array(result.hook_results).empty?
+        has_rollback = result.respond_to?(:rollback_performed?) && result.rollback_performed?
+        return unless has_hooks || has_rollback
+
+        $stdout.puts 'Deploy Hooks Summary:'
+        Array(result.hook_results).each do |hr|
+          mark = hr.success? ? '[PASS]' : '[FAIL]'
+          $stdout.puts "  #{mark} [#{hr.event}] #{hr.name} (#{hr.duration_ms}ms): #{hr.message}"
+        end
+        return unless has_rollback
+
+        strategy = result.rollback_details.is_a?(Hash) ? result.rollback_details['strategy'] : nil
+        suffix = strategy ? " (#{strategy})" : ''
+        $stdout.puts "  Rollback Performed: yes#{suffix}"
       end
 
       def output_blue_green_summary(result)
@@ -1904,6 +1961,8 @@ module Veltrunode
             --stage <stage>          Stage name for deployment/lookup
             --active-stage <color>   Explicit active color/stage for Blue/Green deploy (blue|green)
             --no-prune               Retain previous environment after Blue/Green traffic switch
+            --skip-hooks             Skip pre_deploy / post_deploy / on_failure lifecycle hooks
+            --no-rollback            Disable automatic stack rollback when a post_deploy hook fails
             --period <duration>      Time period for metrics (e.g. 1h, 24h, 7d, default: 24h)
 
           Commands:

@@ -83,6 +83,8 @@ module Veltrunode
           data['blue_green'] = @application.blue_green.to_h
         end
 
+        data['hooks'] = @application.hooks.to_h if @application.respond_to?(:hooks?) && @application.hooks?
+
         if @sbom_path && !@sbom_path.strip.empty?
           rel_sbom = File.basename(@sbom_path)
           data['sbom_path'] = rel_sbom

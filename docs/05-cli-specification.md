@@ -15,7 +15,19 @@
 必要に応じて一時的なアーティファクトをアップロードし、CloudFormationの変更セット（Change Set）を作成して、リソースの作成・更新・削除・置換の影響を表示します。この段階では変更セットは実行されません。
 
 ### `veltrunode deploy`
-検証（validate）、ビルド（build）、計画（plan）を実行し、設定されたステージポリシーに従って明示的な承認を取得した後に、変更セットを実行します。
+検証（validate）、ビルド（build）、計画（plan）を実行し、設定されたステージポリシーに従って明示的な承認を取得した後に、変更セットを実行します。`Veltrunodefile` に `hooks` ブロック（`pre_deploy`, `post_deploy`, `on_failure`）が定義されている場合は、デプロイライフサイクルの各タイミングでフックを自動実行します。
+
+- **主なオプション**:
+  - `--yes`, `-y`: 保護対象ステージでの承認プロンプトをスキップ
+  - `--skip-hooks`（エイリアス: `--no-hooks`）: `pre_deploy` / `post_deploy` / `on_failure` フックの実行をスキップ
+  - `--no-rollback`: `post_deploy` フック失敗時の自動スタックロールバックを抑止
+  - `--active-stage <blue|green>`: Blue/Green デプロイ時の現行アクティブ環境を明示指定
+  - `--no-prune`（エイリアス: `--keep-old`）: Blue/Green トラフィック切り替え後の旧環境自動クリーンアップを抑止
+  - `--format <text|json>`: 出力形式（JSON モードでは `data.hook_results`, `data.rollback_performed`, `data.blue_green` を構造化出力）
+- **ライフサイクルフック実行とロールバック**:
+  - `pre_deploy` フックは Change Set 作成・承認後に実行され、失敗時は Change Set を実行せずにデプロイを中断・未使用 Change Set を削除して `on_failure` を起動します。
+  - `post_deploy` フックはスタック更新完了後に実行され、失敗時は直前のスタック状態への自動ロールバック（更新時は前テンプレート復元、新規作成時はスタック削除）を行った上で `on_failure` を起動します。
+  - 各フックには `VELTRUNODE_STACK_NAME`, `VELTRUNODE_CHANGE_SET_NAME`, `VELTRUNODE_STAGE`, `VELTRUNODE_REGION`, `VELTRUNODE_STACK_OUTPUTS_JSON` 等の実行環境変数が自動的に引き渡されます（詳細は `docs/04-dsl-specification.md` を参照）。
 
 ### `veltrunode invoke local NAME`
 ローカルPC上（コンテナ環境等）でLambda関数を疑似的に実行し、動作テストやデバッグを行います。
