@@ -10,6 +10,7 @@ require_relative 'dashboard_builder'
 require_relative 'http_api_builder'
 require_relative 'rest_api_builder'
 require_relative 'blue_green_builder'
+require_relative 'hooks_builder'
 require_relative '../model/application'
 require_relative '../model/stage_policy'
 
@@ -37,6 +38,7 @@ module Veltrunode
         @http_api_builders = []
         @rest_api_builders = []
         @blue_green_builder = nil
+        @hooks_builders = []
       end
 
       def cache(config = nil, remote: nil, max_size_mb: nil, prune_after_days: nil, **kwargs, &)
@@ -366,6 +368,40 @@ module Veltrunode
       end
       alias blue_green_deployment blue_green
 
+      def hooks(arg = nil, **kwargs, &)
+        if arg == false
+          @hooks_builders = []
+          return
+        end
+
+        opts = kwargs.dup
+        opts.merge!(arg) if arg.is_a?(Hash)
+
+        builder = HooksBuilder.new(**opts)
+        builder.instance_eval(&) if block_given?
+        @hooks_builders << builder
+        builder
+      end
+      alias deploy_hooks hooks
+
+      def pre_deploy(command_or_name = nil, **, &)
+        builder = HooksBuilder.new
+        builder.pre_deploy(command_or_name, **, &)
+        @hooks_builders << builder
+      end
+
+      def post_deploy(command_or_name = nil, **, &)
+        builder = HooksBuilder.new
+        builder.post_deploy(command_or_name, **, &)
+        @hooks_builders << builder
+      end
+
+      def on_failure(command_or_name = nil, **, &)
+        builder = HooksBuilder.new
+        builder.on_failure(command_or_name, **, &)
+        @hooks_builders << builder
+      end
+
       def build
         app_arch = @runtime_defaults[:architecture]
         if app_arch
@@ -422,11 +458,19 @@ module Veltrunode
           dashboard: @dashboard_builder&.build,
           http_apis: http_apis,
           rest_apis: rest_apis,
-          blue_green: @blue_green_builder&.build(default_base_stage: @stage)
+          blue_green: @blue_green_builder&.build(default_base_stage: @stage),
+          hooks: build_deploy_hooks
         )
       end
 
       private
+
+      def build_deploy_hooks
+        return nil if @hooks_builders.empty?
+
+        merged = @hooks_builders.map(&:build).reduce { |acc, item| acc.merge(item) }
+        merged&.any? ? merged : nil
+      end
 
       def combine_mounts_defaults(*mount_sources)
         items = []

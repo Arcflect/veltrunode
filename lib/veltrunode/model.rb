@@ -33,6 +33,7 @@ require_relative 'model/function_url'
 require_relative 'model/deployment_preference'
 require_relative 'model/function_alias'
 require_relative 'model/blue_green'
+require_relative 'model/deploy_hooks'
 
 module Veltrunode
   module Model
@@ -61,4 +62,6 @@ module Veltrunode
   DeploymentPreference = Model::DeploymentPreference
   FunctionAlias = Model::FunctionAlias
   BlueGreen = Model::BlueGreen
+  DeployHook = Model::DeployHook
+  DeployHooks = Model::DeployHooks
 end

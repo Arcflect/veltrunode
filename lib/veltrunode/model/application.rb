@@ -23,7 +23,8 @@ module Veltrunode
                   :http_apis,
                   :rest_api,
                   :rest_apis,
-                  :blue_green
+                  :blue_green,
+                  :hooks
 
       def initialize(
         positional_name = nil,
@@ -48,7 +49,8 @@ module Veltrunode
         http_apis: [],
         rest_api: nil,
         rest_apis: [],
-        blue_green: nil
+        blue_green: nil,
+        hooks: nil
       )
         app_name = positional_name || name
         validate!(name: app_name, region: region, stage: stage)
@@ -79,8 +81,17 @@ module Veltrunode
         @rest_apis = resolve_http_apis(rest_api, rest_apis)
         @rest_api = @rest_apis.first
         @blue_green = blue_green
+        @hooks = hooks
 
         freeze
+      end
+
+      def deploy_hooks
+        @hooks
+      end
+
+      def hooks?
+        !@hooks.nil? && @hooks.any?
       end
 
       def blue_green?
@@ -108,7 +119,8 @@ module Veltrunode
           dashboard: @dashboard,
           http_apis: @http_apis,
           rest_apis: @rest_apis,
-          blue_green: @blue_green
+          blue_green: @blue_green,
+          hooks: @hooks
         )
       end
 
