@@ -9,23 +9,34 @@ require_relative '../aws/s3_uploader'
 require_relative '../aws/ecr_pusher'
 require_relative '../aws/rollback_diagnoser'
 require_relative '../compiler/logical_id'
+require_relative 'hook_runner'
 
 module Veltrunode
   module Deploy
     class DeployError < Veltrunode::Error
-      attr_reader :exit_code, :diagnostics
+      attr_reader :exit_code, :diagnostics, :failed_step, :rollback_performed, :rollback_details
 
-      def initialize(message, exit_code: Pipeline::EXIT_DEPLOY_FAILED, diagnostics: [])
+      def initialize(
+        message,
+        exit_code: Pipeline::EXIT_DEPLOY_FAILED,
+        diagnostics: [],
+        failed_step: nil,
+        rollback_performed: false,
+        rollback_details: nil
+      )
         super(message)
         @exit_code = exit_code
         @diagnostics = Array(diagnostics)
+        @failed_step = failed_step
+        @rollback_performed = rollback_performed ? true : false
+        @rollback_details = rollback_details
       end
     end
 
     class DeployResult
       attr_reader :status, :exit_code, :message, :stack_name, :change_set_name,
                   :summary, :changes, :events, :diagnostics, :no_changes,
-                  :outputs, :dashboard_url
+                  :outputs, :dashboard_url, :hook_results, :rollback_performed, :rollback_details
 
       def initialize(
         status:,
@@ -39,7 +50,10 @@ module Veltrunode
         diagnostics: [],
         no_changes: false,
         outputs: {},
-        dashboard_url: nil
+        dashboard_url: nil,
+        hook_results: [],
+        rollback_performed: false,
+        rollback_details: nil
       )
         @status = status
         @exit_code = exit_code
@@ -53,6 +67,9 @@ module Veltrunode
         @no_changes = no_changes
         @outputs = (outputs || {}).dup.freeze
         @dashboard_url = (dashboard_url || @outputs['DashboardUrl'] || @outputs[:DashboardUrl])&.freeze
+        @hook_results = Array(hook_results).freeze
+        @rollback_performed = rollback_performed ? true : false
+        @rollback_details = rollback_details&.dup&.freeze
         freeze
       end
 
@@ -64,8 +81,12 @@ module Veltrunode
         @no_changes
       end
 
+      def rollback_performed?
+        @rollback_performed
+      end
+
       def to_h
-        {
+        data = {
           'status' => @status.to_s,
           'exit_code' => @exit_code,
           'message' => @message,
@@ -78,7 +99,13 @@ module Veltrunode
           'no_changes' => @no_changes,
           'outputs' => @outputs,
           'dashboard_url' => @dashboard_url
-        }.compact
+        }
+        data['hook_results'] = @hook_results.map { |h| h.respond_to?(:to_h) ? h.to_h : h } unless @hook_results.empty?
+        if @rollback_performed
+          data['rollback_performed'] = true
+          data['rollback_details'] = @rollback_details if @rollback_details
+        end
+        data.compact
       end
     end
 
@@ -95,27 +122,31 @@ module Veltrunode
       PROTECTED_STAGES = %w[prod production staging].freeze
 
       class << self
-        def execute(application, source_dir: nil, options: {}, on_progress: nil, on_plan: nil, prompter: nil)
+        def execute(application, source_dir: nil, options: {}, on_progress: nil, on_plan: nil,
+                    prompter: nil, on_hook: nil)
           new(
             application,
             source_dir: source_dir,
             options: options,
             on_progress: on_progress,
             on_plan: on_plan,
-            prompter: prompter
+            prompter: prompter,
+            on_hook: on_hook
           ).execute
         end
       end
 
-      attr_reader :application, :source_dir, :options, :on_progress, :on_plan, :prompter
+      attr_reader :application, :source_dir, :options, :on_progress, :on_plan, :prompter, :on_hook
 
-      def initialize(application, source_dir: nil, options: {}, on_progress: nil, on_plan: nil, prompter: nil)
+      def initialize(application, source_dir: nil, options: {}, on_progress: nil, on_plan: nil,
+                     prompter: nil, on_hook: nil)
         @application = application
         @source_dir = source_dir ? File.expand_path(source_dir.to_s) : Dir.pwd
         @options = options || {}
         @on_progress = on_progress
         @on_plan = on_plan
         @prompter = prompter
+        @on_hook = on_hook
       end
 
       def execute
@@ -131,21 +162,31 @@ module Veltrunode
         end
 
         guard_diags = []
+        hook_results = []
+        hook_diagnostics = []
+        build_result = nil
+        cs_result = nil
+        outputs = {}
+        current_step = :validate
 
         # 1. バリデーション
         step_validate!
 
         # 2. ビルド
+        current_step = :build
         build_result = step_build!
 
         # 3. AWS アカウント・リージョンガード
+        current_step = :aws_guard
         guard_diags = step_aws_guard!
 
         # 4. S3 アップロードおよび ECR コンテナイメージプッシュ
+        current_step = :upload_artifacts
         step_s3_upload!(build_result)
         step_ecr_push!(build_result)
 
         # 5. Change Set 作成・差分表示
+        current_step = :plan
         manager = resolve_change_set_manager
         cs_result = step_plan!(manager, build_result)
 
@@ -167,15 +208,37 @@ module Veltrunode
         end
 
         # 6. 保護ステージの場合の承認確認
+        current_step = :approval
         step_approval!(cs_result)
 
-        # 7. Change Set の実行
+        # 7. pre_deploy フックの実行（失敗時は Change Set を実行せず中断）
+        current_step = :pre_deploy
+        step_run_pre_deploy_hooks!(cs_result, build_result, manager, hook_results, hook_diagnostics)
+
+        # post_deploy 失敗時のロールバック用に直前テンプレートを取得
+        previous_template = capture_previous_template_if_needed(manager, cs_result.stack_name)
+
+        # 8. Change Set の実行
+        current_step = :execute_change_set
         step_execute_change_set!(manager, cs_result)
 
-        # 8. スタック更新完了待機
+        # 9. スタック更新完了待機
+        current_step = :wait_stack
         events = step_wait_stack!(manager, cs_result)
 
         outputs, dashboard_url = resolve_deploy_outputs(manager, cs_result.stack_name, build_result)
+
+        # 10. post_deploy フックの実行（失敗時は自動ロールバック）
+        current_step = :post_deploy
+        step_run_post_deploy_hooks!(
+          cs_result,
+          build_result,
+          outputs,
+          manager,
+          previous_template,
+          hook_results,
+          hook_diagnostics
+        )
 
         DeployResult.new(
           status: :success,
@@ -186,17 +249,37 @@ module Veltrunode
           summary: cs_result.summary,
           changes: cs_result.changes,
           events: events,
-          diagnostics: guard_diags,
+          diagnostics: (guard_diags + hook_diagnostics).uniq,
           outputs: outputs,
-          dashboard_url: dashboard_url
+          dashboard_url: dashboard_url,
+          hook_results: hook_results
         )
       rescue DeployError => e
-        all_diags = (Array(guard_diags) + Array(e.diagnostics)).uniq
+        failed_step = e.failed_step || current_step
+        rollback_performed = e.rollback_performed
+        rollback_details = e.rollback_details
+
+        on_fail_diags = step_run_on_failure_hooks(
+          error: e,
+          failed_step: failed_step,
+          cs_result: cs_result,
+          build_result: build_result,
+          outputs: outputs,
+          rollback_performed: rollback_performed,
+          hook_results: hook_results
+        )
+
+        all_diags = (Array(guard_diags) + Array(hook_diagnostics) + Array(e.diagnostics) + Array(on_fail_diags)).uniq
         DeployResult.new(
           status: :error,
           exit_code: e.exit_code,
           message: e.message,
-          diagnostics: all_diags
+          stack_name: cs_result&.stack_name,
+          change_set_name: cs_result&.change_set_name,
+          diagnostics: all_diags,
+          hook_results: hook_results,
+          rollback_performed: rollback_performed,
+          rollback_details: rollback_details
         )
       end
 
@@ -218,6 +301,201 @@ module Veltrunode
         return false if options[:blue_green_sub_deploy] || options[:blue_green] == false
 
         application.respond_to?(:blue_green?) && application.blue_green?
+      end
+
+      def hooks_enabled?
+        return false if options[:skip_hooks] || options[:no_hooks]
+
+        application.respond_to?(:hooks?) && application.hooks?
+      end
+
+      def build_hook_runner
+        HookRunner.new(
+          application: application,
+          source_dir: source_dir,
+          command_runner: options[:hook_command_runner],
+          on_hook: on_hook
+        )
+      end
+
+      def build_hook_context(cs_result:, build_result:, outputs:, deploy_status:, extra: {})
+        ctx = {
+          stack_name: cs_result&.stack_name || "#{application.name}-#{application.stage}",
+          change_set_name: cs_result&.change_set_name,
+          changes_count: cs_result&.changes&.size,
+          template_path: build_result.respond_to?(:template_path) ? build_result.template_path : nil,
+          manifest_path: build_result.respond_to?(:manifest_path) ? build_result.manifest_path : nil,
+          outputs: outputs || {},
+          deploy_status: deploy_status
+        }
+        ctx.merge(extra || {})
+      end
+
+      def step_run_pre_deploy_hooks!(cs_result, build_result, manager, hook_results, hook_diagnostics)
+        return unless hooks_enabled? && application.hooks.pre_deploy?
+
+        ctx = build_hook_context(
+          cs_result: cs_result,
+          build_result: build_result,
+          outputs: {},
+          deploy_status: 'deploying'
+        )
+        outcome = build_hook_runner.run_event(:pre_deploy, hooks: application.hooks, context: ctx)
+        hook_results.concat(outcome.results)
+        hook_diagnostics.concat(outcome.diagnostics)
+        return if outcome.success?
+
+        safe_delete_change_set(manager, cs_result)
+        raise DeployError.new(
+          "Deployment aborted: pre_deploy hook '#{outcome.failed_hook.name}' failed: " \
+          "#{outcome.failed_result.message}",
+          exit_code: EXIT_DEPLOY_FAILED,
+          diagnostics: outcome.diagnostics,
+          failed_step: :pre_deploy
+        )
+      end
+
+      def safe_delete_change_set(manager, cs_result)
+        return unless cs_result && manager.respond_to?(:delete_change_set)
+
+        manager.delete_change_set(
+          stack_name: cs_result.stack_name,
+          change_set_name: cs_result.change_set_name
+        )
+      rescue StandardError
+        # Change Set のクリーンアップ失敗で元のフック失敗を隠蔽しない
+        nil
+      end
+
+      def capture_previous_template_if_needed(manager, stack_name)
+        return nil unless hooks_enabled? && application.hooks.post_deploy?
+        return nil unless application.hooks.rollback_on_post_deploy_failure?
+        return nil if options[:no_rollback]
+        return nil unless manager.respond_to?(:fetch_stack_template)
+
+        manager.fetch_stack_template(stack_name)
+      rescue StandardError
+        nil
+      end
+
+      def step_run_post_deploy_hooks!(cs_result, build_result, outputs, manager, previous_template,
+                                      hook_results, hook_diagnostics)
+        return unless hooks_enabled? && application.hooks.post_deploy?
+
+        ctx = build_hook_context(
+          cs_result: cs_result,
+          build_result: build_result,
+          outputs: outputs,
+          deploy_status: 'succeeded'
+        )
+        outcome = build_hook_runner.run_event(:post_deploy, hooks: application.hooks, context: ctx)
+        hook_results.concat(outcome.results)
+        hook_diagnostics.concat(outcome.diagnostics)
+        return if outcome.success?
+
+        rollback_performed = false
+        rollback_details = nil
+        if should_rollback_on_post_deploy_failure?(outcome.failed_hook)
+          rollback_performed, rollback_details = step_rollback_after_hook_failure!(
+            manager,
+            cs_result,
+            previous_template,
+            hook_diagnostics
+          )
+        end
+
+        rb_suffix = rollback_performed ? " Stack '#{cs_result.stack_name}' was rolled back." : ''
+        raise DeployError.new(
+          "Deployment failed: post_deploy hook '#{outcome.failed_hook.name}' failed: " \
+          "#{outcome.failed_result.message}.#{rb_suffix}",
+          exit_code: EXIT_DEPLOY_FAILED,
+          diagnostics: outcome.diagnostics,
+          failed_step: :post_deploy,
+          rollback_performed: rollback_performed,
+          rollback_details: rollback_details
+        )
+      end
+
+      def should_rollback_on_post_deploy_failure?(failed_hook)
+        return false if options[:no_rollback]
+        return false unless application.hooks.rollback_on_post_deploy_failure?
+
+        failed_hook.nil? || failed_hook.rollback_on_failure?
+      end
+
+      def step_rollback_after_hook_failure!(manager, cs_result, previous_template, hook_diagnostics)
+        rollback_handler = options[:rollback_handler]
+        details = if rollback_handler
+                    invoke_rollback_handler(rollback_handler, cs_result, previous_template)
+                  elsif manager.respond_to?(:rollback_stack)
+                    manager.rollback_stack(
+                      stack_name: cs_result.stack_name,
+                      previous_template: previous_template
+                    ) { |ev| on_progress&.call(ev) }
+                  else
+                    return [false, { 'skipped' => true, 'reason' => 'rollback_stack not supported by manager' }]
+                  end
+
+        normalized = details.is_a?(Hash) ? details.transform_keys(&:to_s) : { 'result' => details }
+        normalized['stack_name'] ||= cs_result.stack_name
+        [true, normalized]
+      rescue StandardError => e
+        hook_diagnostics << Diagnostics::Diagnostic.new(
+          code: 'VLT-CFN-HOOK-ROLLBACK',
+          severity: :error,
+          summary: "Automatic rollback for stack '#{cs_result.stack_name}' after post_deploy hook failure " \
+                   "failed: #{e.message}",
+          suggested_action: "Inspect CloudFormation stack '#{cs_result.stack_name}' and manually roll back " \
+                            'or redeploy a known-good version.',
+          evidence: {
+            'stack_name' => cs_result.stack_name,
+            'change_set_name' => cs_result.change_set_name,
+            'error' => e.message
+          }.compact
+        )
+        [false, { 'stack_name' => cs_result.stack_name, 'error' => e.message }]
+      end
+
+      def invoke_rollback_handler(handler, cs_result, previous_template)
+        if handler.respond_to?(:arity) && handler.arity == 1
+          handler.call(cs_result.stack_name)
+        else
+          handler.call(
+            stack_name: cs_result.stack_name,
+            change_set_name: cs_result.change_set_name,
+            previous_template: previous_template
+          )
+        end
+      end
+
+      def step_run_on_failure_hooks(error:, failed_step:, cs_result:, build_result:, outputs:,
+                                    rollback_performed:, hook_results:)
+        return [] unless hooks_enabled? && application.hooks.on_failure?
+
+        ctx = build_hook_context(
+          cs_result: cs_result,
+          build_result: build_result,
+          outputs: outputs,
+          deploy_status: 'failed',
+          extra: {
+            failure_reason: error.message,
+            failed_step: failed_step.to_s,
+            rollback_performed: rollback_performed,
+            error: error
+          }
+        )
+        outcome = build_hook_runner.run_event(:on_failure, hooks: application.hooks, context: ctx)
+        hook_results.concat(outcome.results)
+        outcome.diagnostics
+      rescue StandardError => e
+        [
+          Diagnostics::Diagnostic.new(
+            code: 'VLT-CFN-HOOK-WARN',
+            severity: :warning,
+            summary: "on_failure hook execution encountered an unexpected error: #{e.message}",
+            suggested_action: 'Check the on_failure hook definition and logs.'
+          )
+        ]
       end
 
       def step_validate!

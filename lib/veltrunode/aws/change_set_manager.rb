@@ -236,6 +236,72 @@ module Veltrunode
         )
       end
 
+      # 未実行の Change Set を削除します（pre_deploy フック失敗時のクリーンアップ等）
+      #
+      # @param stack_name [String]
+      # @param change_set_name [String]
+      def delete_change_set(stack_name:, change_set_name:)
+        client.delete_change_set(
+          stack_name: stack_name,
+          change_set_name: change_set_name
+        )
+      rescue StandardError => e
+        raise ChangeSetError.new(
+          "Failed to delete Change Set '#{change_set_name}' for stack '#{stack_name}': #{e.message}",
+          stack_name: stack_name,
+          change_set_name: change_set_name,
+          original_error: e
+        )
+      end
+
+      # ロールバック用に既存スタックの現在テンプレートを取得します（新規スタックの場合は nil）
+      #
+      # @param stack_name [String]
+      # @return [String, nil]
+      def fetch_stack_template(stack_name)
+        resp = client.get_template(stack_name: stack_name, template_stage: 'Original')
+        body = resp.respond_to?(:template_body) ? resp.template_body : nil
+        body && !body.to_s.strip.empty? ? body.to_s : nil
+      rescue StandardError => e
+        return nil if stack_not_found_error?(e)
+
+        nil
+      end
+
+      # post_deploy フック失敗時などにスタックを直前の状態へロールバックします
+      #
+      # @param stack_name [String]
+      # @param previous_template [String, nil] 更新前テンプレート（nil の場合は新規作成スタックを削除）
+      # @return [Hash] ロールバック実行結果の詳細
+      def rollback_stack(stack_name:, previous_template: nil, &on_progress)
+        if previous_template && !previous_template.to_s.strip.empty?
+          client.update_stack(
+            stack_name: stack_name,
+            template_body: previous_template.to_s,
+            capabilities: %w[CAPABILITY_IAM CAPABILITY_NAMED_IAM CAPABILITY_AUTO_EXPAND]
+          )
+          events = wait_for_stack_completion(stack_name, &on_progress)
+          {
+            'strategy' => 'restore_previous_template',
+            'stack_name' => stack_name,
+            'events_count' => events.size
+          }
+        else
+          client.delete_stack(stack_name: stack_name)
+          wait_for_stack_deletion(stack_name, &on_progress)
+          {
+            'strategy' => 'delete_created_stack',
+            'stack_name' => stack_name
+          }
+        end
+      rescue StandardError => e
+        raise ChangeSetError.new(
+          "Failed to rollback stack '#{stack_name}': #{e.message}",
+          stack_name: stack_name,
+          original_error: e
+        )
+      end
+
       # スタックの完了（CREATE_COMPLETE / UPDATE_COMPLETE）を待機し、イベントを逐次通知します
       #
       # @param stack_name [String]
@@ -546,6 +612,46 @@ module Veltrunode
           "Failed to describe stack '#{stack_name}': #{e.message}",
           stack_name: stack_name,
           original_error: e
+        )
+      end
+
+      def wait_for_stack_deletion(stack_name, &on_progress)
+        seen_event_ids = fetch_initial_event_ids(stack_name)
+        collected_events = []
+
+        @max_polls.times do
+          new_events = fetch_new_stack_events(stack_name, seen_event_ids)
+          new_events.each do |event|
+            collected_events << event
+            on_progress&.call(event)
+          end
+
+          begin
+            stack = describe_stack(stack_name)
+          rescue ChangeSetError => e
+            return collected_events if stack_not_found_error?(e.original_error || e)
+
+            raise
+          end
+
+          status = stack&.stack_status.to_s.upcase
+          return collected_events if status.empty? || status == 'DELETE_COMPLETE'
+
+          if status == 'DELETE_FAILED'
+            raise ChangeSetError.new(
+              "Rollback stack deletion failed for '#{stack_name}' with status '#{status}'",
+              stack_name: stack_name,
+              events: collected_events
+            )
+          end
+
+          sleep(@poll_interval) if @poll_interval.to_f.positive?
+        end
+
+        raise ChangeSetError.new(
+          "Timed out waiting for rollback stack deletion of '#{stack_name}'.",
+          stack_name: stack_name,
+          events: collected_events
         )
       end
     end
