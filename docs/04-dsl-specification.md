@@ -810,6 +810,83 @@ end
 - **`auto_prune`**（エイリアス: `prune`, `prune_old_environment`）: トラフィック切り替え完了後に旧環境スタックを自動削除するかどうか（デフォルト: `true`）。`retain_previous_stack true` または CLI の `--no-prune` / `--keep-old` で旧環境を保持できます。
 - **`prune_delay_seconds`**（エイリアス: `prune_delay`）: トラフィック切り替え完了後、旧環境を削除するまでに待機する猶予秒数（デフォルト: `0`）。
 
+## デプロイライフサイクルフック (Deploy Lifecycle Hooks)
+
+デプロイ前のデータベースマイグレーション実行や、デプロイ後のキャッシュクリア・スモークテスト・異常時の通知処理を宣言的に組み込むため、Application レベルで `hooks` ブロックを定義できます。
+
+```ruby
+Veltrunode.application "billing-api" do
+  aws region: "ap-northeast-1", account: "123456789012"
+  stage :prod
+
+  function :api do
+    handler "api.handler"
+    runtime "ruby3.3"
+  end
+
+  hooks do
+    # 1. デプロイ前フック（Change Set 作成・承認後、実行前に起動）
+    pre_deploy "bundle exec rails db:migrate",
+               name: :db_migrate,
+               timeout: 180,
+               env: { "MIGRATE_LOCK_TIMEOUT" => "10s" }
+
+    # 2. デプロイ後フック（スタック更新完了後に起動。失敗時は自動ロールバック）
+    post_deploy "./scripts/clear_cache.sh", name: :clear_cache
+    post_deploy ["./scripts/smoke_test.sh", "--strict"],
+                name: :smoke_test,
+                timeout: 60,
+                rollback_on_failure: true
+
+    # 3. Ruby ブロックによるフック定義
+    post_deploy :verify_outputs do |ctx|
+      !ctx[:outputs]["ApiEndpoint"].nil?
+    end
+
+    # 4. 失敗時フック（フック失敗・スタック更新失敗・ロールバック後に起動）
+    on_failure "./scripts/notify_failure.sh", name: :notify_slack
+
+    # post_deploy 失敗時の自動ロールバック制御（デフォルト: true）
+    rollback_on_post_deploy_failure true
+  end
+end
+```
+
+### フックイベントと失敗時の挙動
+
+- **`pre_deploy`**（エイリアス: `before_deploy`）: Change Set の作成・保護ステージ承認の直後、かつ Change Set 実行前に起動します。失敗した場合は Change Set を実行せずにデプロイを即時中断し、作成した未使用 Change Set をクリーンアップした上で `on_failure` フックを実行します（診断コード `VLT-CFN-HOOK-FAILED`）。
+- **`post_deploy`**（エイリアス: `after_deploy`）: CloudFormation スタックの作成・更新完了と `Outputs` 取得後に起動します。失敗した場合は、`rollback_on_failure`（デフォルト: `true`）および `rollback_on_post_deploy_failure`（デフォルト: `true`）が有効な場合、デプロイ前のテンプレートスナップショット復元（更新時）または新規作成スタック削除（初回作成時）による自動ロールバックを実行し、その後 `on_failure` フックを実行します。
+- **`on_failure`**（エイリアス: `after_failure`, `on_error`）: デプロイのいずれかのステップ（`pre_deploy`、Change Set 実行、スタック更新、`post_deploy` 等）が失敗した際に実行されます。
+
+### フックオプション
+
+- **`name`**: フックの表示名・識別名（省略時はコマンドから自動生成）。
+- **`timeout`**: 実行タイムアウト秒数（デフォルト: `300` 秒）。超過時は子プロセスへ `SIGTERM` を送信して失敗扱いとします。
+- **`working_dir`**（エイリアス: `chdir`, `cwd`）: コマンド実行時の作業ディレクトリ（デフォルト: プロジェクトルート）。
+- **`env`**: フック固有の追加環境変数 Hash。
+- **`continue_on_error`**: `true` の場合、フック失敗時にデプロイ中断やロールバックを行わず警告（`VLT-CFN-HOOK-WARN`）として続行します（デフォルト: `false`）。
+- **`rollback_on_failure`**: `post_deploy` 失敗時にスタックロールバックを行うかどうか（`post_deploy` のデフォルト: `true`）。
+- **`stages` / `only` / `except`**: 特定のステージのみ（または除外して）フックを実行するためのフィルタ配列。
+
+### フックへ引き渡される環境変数
+
+各フックの実行プロセス（および Ruby ブロックの `ctx[:env]`）には、以下の実行環境変数が自動的に引き渡されます。
+
+- `VELTRUNODE_APP` / `VELTRUNODE_APPLICATION`: アプリケーション名
+- `VELTRUNODE_STAGE`: ステージ名
+- `VELTRUNODE_REGION`: AWS リージョン
+- `VELTRUNODE_ACCOUNT`: AWS アカウント制約（設定時）
+- `VELTRUNODE_STACK_NAME`: CloudFormation スタック名
+- `VELTRUNODE_CHANGE_SET_NAME`: CloudFormation 変更セット名
+- `VELTRUNODE_HOOK_EVENT`: 実行中のイベント名（`pre_deploy` / `post_deploy` / `on_failure`）
+- `VELTRUNODE_HOOK_NAME`: 実行中のフック名
+- `VELTRUNODE_SOURCE_DIR`: プロジェクトソースディレクトリ
+- `VELTRUNODE_TEMPLATE_PATH` / `VELTRUNODE_MANIFEST_PATH`: ビルド済みテンプレート・マニフェストパス
+- `VELTRUNODE_CHANGES_COUNT`: Change Set 内の変更リソース数
+- `VELTRUNODE_STACK_OUTPUTS_JSON`: スタック `Outputs` の JSON 文字列（`post_deploy` 等）
+- `VELTRUNODE_DEPLOY_STATUS`: デプロイステータス（`deploying` / `succeeded` / `failed`）
+- `VELTRUNODE_FAILURE_REASON` / `VELTRUNODE_FAILED_STEP` / `VELTRUNODE_ROLLBACK_PERFORMED`: 失敗理由・失敗ステップ・ロールバック実施有無（`on_failure` 時）
+
 ## エスケープハッチ (Escape Hatch)
 
 初期フェーズ以降に、管理された `cloudformation_patch` 機能が導入される予定です（設計方針の詳細は [ADR-0003](adr/0003-cloudformation-patch-escape-hatch.md) を参照）。これは、既存の論理リソースをターゲットにし、スキーマ検証およびセキュリティポリシー検証を通過する必要があります。テンプレート全体の任意の置き換えはサポートされません。

@@ -2,7 +2,9 @@
 
 require 'spec_helper'
 require 'rbconfig'
+require 'stringio'
 require 'veltrunode/dsl'
+require 'veltrunode/cli'
 require 'veltrunode/deploy/pipeline'
 require 'veltrunode/deploy/hook_runner'
 
@@ -386,6 +388,65 @@ RSpec.describe Veltrunode::Deploy::HookRunner do
       details = manager.rollback_stack(stack_name: 'billing-api-prod', previous_template: nil)
       expect(details['strategy']).to eq('delete_created_stack')
       expect(details['stack_name']).to eq('billing-api-prod')
+    end
+  end
+
+  describe 'CLI deploy hooks integration' do
+    let(:stdout) { StringIO.new }
+    let(:stderr) { StringIO.new }
+
+    before do
+      allow($stdout).to receive(:puts) { |val| stdout.puts(val) }
+      allow($stdout).to receive(:print) { |val| stdout.print(val) }
+      allow($stdout).to receive(:flush)
+      allow($stderr).to receive(:puts) { |val| stderr.puts(val) }
+      allow(Veltrunode::SettingsLoader).to receive(:load).and_return(application)
+    end
+
+    it 'passes --skip-hooks and --no-rollback flags and renders hook summary and rollback status' do
+      hook_res = Veltrunode::Deploy::HookExecutionResult.new(
+        event: 'post_deploy',
+        name: 'smoke_test',
+        success: false,
+        exit_status: 1,
+        duration_ms: 45,
+        message: 'Smoke test failed'
+      )
+      failed_result = Veltrunode::Deploy::DeployResult.new(
+        status: :error,
+        exit_code: Veltrunode::Deploy::Pipeline::EXIT_DEPLOY_FAILED,
+        message: "Deployment failed: post_deploy hook 'smoke_test' failed.",
+        stack_name: 'billing-api-prod',
+        change_set_name: 'cs-123',
+        hook_results: [hook_res],
+        rollback_performed: true,
+        rollback_details: { 'strategy' => 'restore_previous_template', 'stack_name' => 'billing-api-prod' }
+      )
+
+      captured_opts = nil
+      allow(Veltrunode::Deploy::Pipeline).to receive(:execute) do |_app, **kwargs|
+        captured_opts = kwargs[:options]
+        failed_result
+      end
+
+      code_text = Veltrunode::CLI::Router.run(['deploy', '--skip-hooks', '--no-rollback'])
+      expect(code_text).to eq(7)
+      expect(captured_opts[:skip_hooks]).to be true
+      expect(captured_opts[:no_rollback]).to be true
+      expect(stdout.string).to include('Deploy Hooks Summary:')
+      expect(stdout.string).to include('[FAIL] [post_deploy] smoke_test')
+      expect(stdout.string).to include('Rollback Performed: yes (restore_previous_template)')
+
+      stdout.truncate(0)
+      stdout.rewind
+      stderr.truncate(0)
+      stderr.rewind
+      code_json = Veltrunode::CLI::Router.run(['deploy', '--format', 'json'])
+      expect(code_json).to eq(7)
+      parsed = JSON.parse(stderr.string)
+      expect(parsed['status']).to eq('error')
+      expect(parsed['data']['rollback_performed']).to be true
+      expect(parsed['data']['hook_results'].first['name']).to eq('smoke_test')
     end
   end
 end
