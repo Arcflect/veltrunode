@@ -34,6 +34,8 @@ require_relative 'model/deployment_preference'
 require_relative 'model/function_alias'
 require_relative 'model/blue_green'
 require_relative 'model/deploy_hooks'
+require_relative 'model/cross_stack_ref'
+require_relative 'model/stack'
 
 module Veltrunode
   module Model
@@ -64,4 +66,7 @@ module Veltrunode
   BlueGreen = Model::BlueGreen
   DeployHook = Model::DeployHook
   DeployHooks = Model::DeployHooks
+  CrossStackRef = Model::CrossStackRef
+  StackExport = Model::StackExport
+  Stack = Model::Stack
 end

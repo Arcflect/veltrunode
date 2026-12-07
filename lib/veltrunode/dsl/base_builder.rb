@@ -2,6 +2,7 @@
 
 require_relative '../diagnostics/diagnostic'
 require_relative '../deprecation'
+require_relative '../model/cross_stack_ref'
 
 module Veltrunode
   module DSL
@@ -33,6 +34,12 @@ module Veltrunode
       def ref(symbol)
         Reference.new(symbol)
       end
+
+      def import_value(stack_name, output_key, export_name: nil)
+        Model::CrossStackRef.new(stack: stack_name, output: output_key, export_name: export_name)
+      end
+      alias stack_output import_value
+      alias from_stack import_value
     end
   end
 end

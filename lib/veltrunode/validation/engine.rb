@@ -4,6 +4,7 @@ require 'find'
 
 require_relative '../diagnostics/diagnostic'
 require_relative '../graph/resource_graph'
+require_relative '../graph/stack_graph'
 require_relative '../build/secret_scanner'
 require_relative '../model/capability_expander'
 require_relative '../model/policy_pack'
@@ -92,10 +93,27 @@ module Veltrunode
       end
 
       def validate_graph_and_references
-        Graph::ResourceGraph.new(application, validate: true)
-        []
-      rescue ValidationError => e
-        e.diagnostics
+        diagnostics = []
+        begin
+          Graph::ResourceGraph.new(application, validate: true)
+        rescue ValidationError => e
+          diagnostics.concat(e.diagnostics)
+        end
+
+        if application.respond_to?(:multi_stack?) && application.multi_stack?
+          begin
+            Graph::StackGraph.new(application, validate: true)
+          rescue ValidationError => e
+            diagnostics.concat(e.diagnostics)
+          end
+
+          Array(application.stacks).each do |stack|
+            stack_app = stack.to_application(application)
+            diagnostics.concat(self.class.run(stack_app, source_dir: source_dir))
+          end
+        end
+
+        diagnostics
       end
 
       def validate_runtime_compatibility
