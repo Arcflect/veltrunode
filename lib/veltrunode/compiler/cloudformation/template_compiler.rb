@@ -29,6 +29,7 @@ require_relative 'function_url_compiler'
 require_relative 'alias_compiler'
 require_relative 'code_deploy_compiler'
 require_relative '../../graph/resource_graph'
+require_relative '../../graph/stack_graph'
 require_relative '../../version'
 
 module Veltrunode
@@ -50,6 +51,16 @@ module Veltrunode
 
           def generate(application, output_path: 'build/template.yml', **)
             new(application, **).generate(output_path)
+          end
+
+          def compile_stacks(application, **)
+            return { 'default' => compile(application, **) } unless application.respond_to?(:multi_stack?) &&
+                                                                    application.multi_stack?
+
+            graph = Graph::StackGraph.build(application)
+            graph.deploy_order.to_h do |stack|
+              [stack.name, compile(stack.to_application(application), **)]
+            end
           end
         end
 
@@ -75,7 +86,7 @@ module Veltrunode
           outs = format_outputs
           template['Outputs'] = outs unless outs.empty?
 
-          template
+          resolve_cross_stack_refs(template)
         end
 
         def to_yaml
@@ -364,6 +375,9 @@ module Veltrunode
           extract_rest_apis.each do |api|
             register_rest_api_parameters(api, params)
           end
+
+          # Include referenced parameters from explicit stack exports
+          register_stack_export_parameters(params)
 
           deep_sort_keys(params)
         end
@@ -776,6 +790,9 @@ module Veltrunode
             }
           end
 
+          # Explicit Stack Exports (Multi-stack Export/ImportValue)
+          append_stack_exports(outputs)
+
           deep_sort_keys(outputs)
         end
 
@@ -1165,6 +1182,66 @@ module Veltrunode
               'Description' => "CloudWatch Alarm name for #{alarm_param}",
               'Type' => 'String'
             }
+          end
+        end
+
+        def register_stack_export_parameters(params)
+          return unless application.respond_to?(:stack_exports) && application.stack_exports
+
+          Array(application.stack_exports).each do |exp|
+            val = exp.value
+            next unless !val.is_a?(Symbol) && !val.is_a?(Hash) && val.respond_to?(:name)
+
+            param_key = LogicalId.pascalize(val.name)
+            next if param_key.empty? || params.key?(param_key)
+
+            params[param_key] = {
+              'Description' => exp.description || "Parameter for exported value #{exp.output_key}",
+              'Type' => 'String'
+            }
+          end
+        end
+
+        def append_stack_exports(outputs)
+          return unless application.respond_to?(:stack_exports) && application.stack_exports
+
+          Array(application.stack_exports).each do |exp|
+            out_key = exp.output_key
+            entry = {
+              'Value' => format_stack_export_value(exp.value),
+              'Export' => { 'Name' => exp.resolved_export_name_cfn }
+            }
+            entry['Description'] = exp.description if exp.description
+            outputs[out_key] = entry
+          end
+        end
+
+        def format_stack_export_value(val)
+          if val.is_a?(Hash) || val.respond_to?(:resolve_export_name)
+            val
+          elsif !val.is_a?(Symbol) && val.respond_to?(:name)
+            { 'Ref' => LogicalId.pascalize(val.name) }
+          elsif val.is_a?(Symbol)
+            { 'Ref' => LogicalId.pascalize(val) }
+          else
+            val.to_s
+          end
+        end
+
+        def resolve_cross_stack_refs(obj)
+          stack_map = application.respond_to?(:parent_stacks_map) ? (application.parent_stacks_map || {}) : {}
+          transform_cross_stack_refs(obj, stack_map)
+        end
+
+        def transform_cross_stack_refs(obj, stack_map)
+          if obj.respond_to?(:to_cfn) && obj.respond_to?(:resolve_export_name)
+            obj.to_cfn(application: application, stack_map: stack_map)
+          elsif obj.is_a?(Hash)
+            obj.transform_values { |v| transform_cross_stack_refs(v, stack_map) }
+          elsif obj.is_a?(Array)
+            obj.map { |item| transform_cross_stack_refs(item, stack_map) }
+          else
+            obj
           end
         end
       end

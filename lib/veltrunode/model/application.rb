@@ -24,13 +24,18 @@ module Veltrunode
                   :rest_api,
                   :rest_apis,
                   :blue_green,
-                  :hooks
+                  :hooks,
+                  :stack_name,
+                  :stacks,
+                  :stack_exports,
+                  :parent_stacks_map
 
       def initialize(
         positional_name = nil,
         name: nil,
         region: 'ap-northeast-1',
         stage: 'dev',
+        stack_name: nil,
         account_constraint: nil,
         artifact_bucket: nil,
         cache: nil,
@@ -50,7 +55,10 @@ module Veltrunode
         rest_api: nil,
         rest_apis: [],
         blue_green: nil,
-        hooks: nil
+        hooks: nil,
+        stacks: [],
+        stack_exports: [],
+        parent_stacks_map: {}
       )
         app_name = positional_name || name
         validate!(name: app_name, region: region, stage: stage)
@@ -58,6 +66,9 @@ module Veltrunode
         @name = app_name.to_s.freeze
         @region = region.to_s.freeze
         @stage = stage.to_s.freeze
+        @stack_name = stack_name&.to_s&.strip
+        @stack_name = nil if @stack_name.nil? || @stack_name.empty?
+        @stack_name&.freeze
         @account_constraint = account_constraint&.to_s&.freeze
         @artifact_bucket = artifact_bucket&.to_s&.freeze
         @runtime_defaults = runtime_defaults.dup.freeze
@@ -82,8 +93,19 @@ module Veltrunode
         @rest_api = @rest_apis.first
         @blue_green = blue_green
         @hooks = hooks
+        @stacks = normalize_collection_with_lookup(stacks, :name).freeze
+        @stack_exports = Array(stack_exports).dup.freeze
+        @parent_stacks_map = (parent_stacks_map || {}).dup.freeze
 
         freeze
+      end
+
+      def multi_stack?
+        !@stacks.empty?
+      end
+
+      def effective_stack_name
+        @stack_name || "#{@name}-#{@stage}"
       end
 
       def deploy_hooks
@@ -120,7 +142,10 @@ module Veltrunode
           http_apis: @http_apis,
           rest_apis: @rest_apis,
           blue_green: @blue_green,
-          hooks: @hooks
+          hooks: @hooks,
+          stacks: @stacks,
+          stack_exports: @stack_exports,
+          parent_stacks_map: @parent_stacks_map
         )
       end
 

@@ -40,6 +40,10 @@ module Veltrunode
         def generate(application, output_path: 'build/template.yml', **)
           TemplateCompiler.generate(application, output_path: output_path, **)
         end
+
+        def compile_stacks(application, **)
+          TemplateCompiler.compile_stacks(application, **)
+        end
       end
     end
   end

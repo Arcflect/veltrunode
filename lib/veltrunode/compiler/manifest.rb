@@ -5,6 +5,7 @@ require 'fileutils'
 require 'time'
 require_relative '../version'
 require_relative '../model/capability_expander'
+require_relative '../graph/stack_graph'
 
 module Veltrunode
   module Compiler
@@ -84,6 +85,14 @@ module Veltrunode
         end
 
         data['hooks'] = @application.hooks.to_h if @application.respond_to?(:hooks?) && @application.hooks?
+
+        if @application.respond_to?(:multi_stack?) && @application.multi_stack?
+          graph = Graph::StackGraph.build(@application, validate: false)
+          deploy_order = graph.deploy_order
+          data['stacks'] = deploy_order.map { |st| st.to_h(application: @application) }
+          data['deploy_order'] = deploy_order.map(&:name)
+          data['destroy_order'] = graph.destroy_order.map(&:name)
+        end
 
         if @sbom_path && !@sbom_path.strip.empty?
           rel_sbom = File.basename(@sbom_path)

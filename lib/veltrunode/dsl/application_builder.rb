@@ -39,6 +39,7 @@ module Veltrunode
         @rest_api_builders = []
         @blue_green_builder = nil
         @hooks_builders = []
+        @stack_builders = []
       end
 
       def cache(config = nil, remote: nil, max_size_mb: nil, prune_after_days: nil, **kwargs, &)
@@ -402,6 +403,22 @@ module Veltrunode
         @hooks_builders << builder
       end
 
+      def stack(name, depends_on: nil, stack_name: nil, description: nil, &)
+        builder = StackBuilder.new(
+          name,
+          depends_on: depends_on,
+          stack_name: stack_name,
+          description: description,
+          region: @region,
+          stage: @stage,
+          runtime_defaults: @runtime_defaults,
+          tags: {}
+        )
+        builder.instance_eval(&) if block_given?
+        @stack_builders << builder
+        builder
+      end
+
       def build
         app_arch = @runtime_defaults[:architecture]
         if app_arch
@@ -438,6 +455,7 @@ module Veltrunode
         mount_sgs = mounts.map(&:security_group_helper).compact
         explicit_sgs = @security_group_builders.map(&:build)
         all_sgs = (explicit_sgs + mount_sgs).uniq(&:symbolic_name)
+        stacks = @stack_builders.map(&:build)
 
         Model::Application.new(
           name: @name,
@@ -459,7 +477,8 @@ module Veltrunode
           http_apis: http_apis,
           rest_apis: rest_apis,
           blue_green: @blue_green_builder&.build(default_base_stage: @stage),
-          hooks: build_deploy_hooks
+          hooks: build_deploy_hooks,
+          stacks: stacks
         )
       end
 
@@ -894,3 +913,5 @@ module Veltrunode
     end
   end
 end
+
+require_relative 'stack_builder'

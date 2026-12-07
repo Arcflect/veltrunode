@@ -341,6 +341,18 @@ module Veltrunode
           @argv.delete('--no-rollback')
         end
 
+        # --stack オプションの抽出 (Multi-Stack)
+        if (idx = @argv.index('--stack'))
+          if (val = @argv[idx + 1])
+            @options[:stack] = val
+            @argv.delete_at(idx + 1)
+          end
+          @argv.delete_at(idx)
+        elsif (idx = @argv.find_index { |arg| arg.start_with?('--stack=') })
+          @options[:stack] = @argv[idx].split('=', 2)[1]
+          @argv.delete_at(idx)
+        end
+
         # --period オプションの抽出
         if (idx = @argv.index('--period'))
           if (val = @argv[idx + 1])
@@ -746,12 +758,14 @@ module Veltrunode
             data['dashboard_url'] = dashboard_url if dashboard_url
             data['outputs'] = result.outputs if result.respond_to?(:outputs) && result.outputs && !result.outputs.empty?
             data['blue_green'] = result.blue_green_summary if result.respond_to?(:blue_green_summary)
+            data['multi_stack'] = result.multi_stack_summary if result.respond_to?(:multi_stack_summary)
             attach_hook_json_data(data, result)
             data['warnings_count'] = warnings.size unless warnings.empty?
             output_json_success(data, warnings)
           else
             output_deploy_diagnostics(result.diagnostics)
             output_blue_green_summary(result) if result.respond_to?(:blue_green_summary)
+            output_multi_stack_summary(result) if result.respond_to?(:multi_stack_summary)
             output_deploy_hooks_summary(result)
             $stdout.puts result.message
             $stdout.puts "Dashboard URL: #{dashboard_url}" if dashboard_url
@@ -765,6 +779,7 @@ module Veltrunode
               'warnings_count' => result.diagnostics.count { |d| d.severity == :warning }
             }
             err_data['blue_green'] = result.blue_green_summary if result.respond_to?(:blue_green_summary)
+            err_data['multi_stack'] = result.multi_stack_summary if result.respond_to?(:multi_stack_summary)
             attach_hook_json_data(err_data, result)
             output_json_error(
               result.message,
@@ -781,11 +796,24 @@ module Veltrunode
               end
             end
             output_blue_green_summary(result) if result.respond_to?(:blue_green_summary)
+            output_multi_stack_summary(result) if result.respond_to?(:multi_stack_summary)
             output_deploy_hooks_summary(result)
             # rubocop:disable-next Style/StderrPuts
             $stderr.puts result.message
           end
           result.exit_code
+        end
+      end
+
+      def output_multi_stack_summary(result)
+        ms = result.multi_stack_summary
+        order_key = ms['mode'] == 'destroy' ? 'destroy_order' : 'deploy_order'
+        label = ms['mode'] == 'destroy' ? 'Destroy Order' : 'Deploy Order'
+        $stdout.puts 'Multi-Stack Summary:'
+        $stdout.puts "  #{label}: #{Array(ms[order_key]).join(' -> ')}"
+        (ms['stacks'] || {}).each do |logical_name, info|
+          mark = info['status'] == 'success' ? '[OK]' : '[FAIL]'
+          $stdout.puts "  #{mark} #{logical_name} (#{info['stack_name']}): #{info['message']}"
         end
       end
 
@@ -985,21 +1013,27 @@ module Veltrunode
       def handle_destroy_result(result)
         if result.success?
           if @options[:format] == :json
-            output_json_success({
-                                  'message' => result.message,
-                                  'stack_name' => result.stack_name,
-                                  'stack_not_found' => result.stack_not_found?,
-                                  'resources' => result.resources.map(&:to_h),
-                                  'events' => result.events.map(&:to_h)
-                                })
+            data = {
+              'message' => result.message,
+              'stack_name' => result.stack_name,
+              'stack_not_found' => result.stack_not_found?,
+              'resources' => result.resources.map(&:to_h),
+              'events' => result.events.map(&:to_h)
+            }
+            data['multi_stack'] = result.multi_stack_summary if result.respond_to?(:multi_stack_summary)
+            output_json_success(data)
           else
+            output_multi_stack_summary(result) if result.respond_to?(:multi_stack_summary)
             $stdout.puts result.message
           end
           EXIT_SUCCESS
         else
           if @options[:format] == :json
-            output_json_error(result.message, result.exit_code)
+            err_data = {}
+            err_data['multi_stack'] = result.multi_stack_summary if result.respond_to?(:multi_stack_summary)
+            output_json_error(result.message, result.exit_code, result.diagnostics, data: err_data)
           else
+            output_multi_stack_summary(result) if result.respond_to?(:multi_stack_summary)
             # rubocop:disable-next Style/StderrPuts
             $stderr.puts result.message
           end
@@ -1963,6 +1997,7 @@ module Veltrunode
             --no-prune               Retain previous environment after Blue/Green traffic switch
             --skip-hooks             Skip pre_deploy / post_deploy / on_failure lifecycle hooks
             --no-rollback            Disable automatic stack rollback when a post_deploy hook fails
+            --stack <name>           Target a specific stack in multi-stack applications
             --period <duration>      Time period for metrics (e.g. 1h, 24h, 7d, default: 24h)
 
           Commands:

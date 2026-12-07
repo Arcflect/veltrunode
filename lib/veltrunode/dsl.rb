@@ -18,6 +18,7 @@ require_relative 'dsl/cache_builder'
 require_relative 'dsl/blue_green_builder'
 require_relative 'dsl/hooks_builder'
 require_relative 'dsl/application_builder'
+require_relative 'dsl/stack_builder'
 
 module Veltrunode
   module DSL

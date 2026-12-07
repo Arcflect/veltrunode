@@ -80,8 +80,12 @@ AWS / Infrastructure Adapters ← AWS SDK を直接扱う唯一のレイヤー
 ### ドメインモデル (Domain Model)
 Application、Function、Layer、Schedule、FileSystemMount、AccessPointReference、Permission、Artifact、StagePolicyなどの不変（または事実上不変の）オブジェクト群です。AWS SDK には依存せず、純粋な Ruby オブジェクト（PORO）として設計します。
 
-### リソースグラフ (Resource Graph)
-シンボリックな参照を解決し、依存関係の循環を検出し、ビルド順序を決定し、CloudFormationコンパイラに対して依存関係のエッジ情報を提供します。
+### リソースグラフ (Resource Graph) とスタック依存グラフ (Stack Graph)
+- **ResourceGraph (`lib/veltrunode/graph/resource_graph.rb`)**: 単一スタック内のシンボリック参照を解決し、循環依存を検出し、ビルド順序と CloudFormation コンパイラ向けの依存エッジ情報を提供します。
+- **StackGraph (`lib/veltrunode/graph/stack_graph.rb`)**: マルチスタック構成（`stack :network do ... end`, `stack :app, depends_on: :network do ... end`）におけるスタック間依存（明示的 `depends_on` および `import_value` からの暗黙依存）を解析します。
+  - 重複スタック名（`VLT-DSL-STACK-DUPLICATE`）、未定義スタック参照（`VLT-REF-STACK-001`）、および循環依存（`VLT-GRAPH-STACK-CYCLE`）をデプロイ前に検出します。
+  - **デプロイ順 (`deploy_order`)**: Kahn のアルゴリズムによる決定論的トポロジカルソートで、基盤スタック（例: `network`）から上位スタック（例: `app`）へ順次デプロイします。
+  - **破棄順 (`destroy_order`)**: `veltrunode destroy` 時はトポロジカルソートの完全逆順（例: `app` → `network`）で破棄を実行し、CloudFormation Export の参照制約違反を防止します。途中のスタック破棄が失敗した場合は後続の基盤スタック破棄を安全に中断します。
 
 ### ビルドサブシステム (Build Subsystem)
 関数のZIPおよびLayerのZIPファイルを作成します。Bundlerを実行し、コンテナを使用したネイティブビルドを処理し、ファイルの包含/除外ルールを適用し、コンテンツハッシュを計算します。決定論的なアーカイブ生成により、同一入力から常に同一の ZIP を生成します。

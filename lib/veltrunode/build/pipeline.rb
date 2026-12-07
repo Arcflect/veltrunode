@@ -12,6 +12,7 @@ require_relative 'sbom_generator'
 require_relative 'size_diagnostics'
 require_relative '../compiler/cloudformation'
 require_relative '../compiler/manifest'
+require_relative '../graph/stack_graph'
 require_relative '../validation/engine'
 
 module Veltrunode
@@ -103,6 +104,8 @@ module Veltrunode
       end
 
       def execute
+        return execute_multi_stack if application.respond_to?(:multi_stack?) && application.multi_stack?
+
         # 1. Validation phase
         diagnostics = run_validation unless skip_validation
 
@@ -251,6 +254,68 @@ module Veltrunode
       end
 
       private
+
+      def execute_multi_stack
+        diagnostics = run_validation unless skip_validation
+        graph = Graph::StackGraph.build(application, validate: true)
+        ordered_stacks = graph.deploy_order
+
+        stack_results = {}
+        all_fn_results = []
+        all_layer_results = []
+        all_diagnostics = Array(diagnostics)
+
+        ordered_stacks.each do |stack|
+          stack_app = stack.to_application(application)
+          stack_out_dir = File.join(output_dir, 'stacks', stack.name)
+          sub_result = self.class.execute(
+            stack_app,
+            source_dir: source_dir,
+            output_dir: stack_out_dir,
+            no_cache: no_cache,
+            no_docker: no_docker,
+            skip_validation: true,
+            aws_client: aws_client,
+            check_aws: check_aws,
+            check_manifest: check_manifest,
+            allow_missing_gems: allow_missing_gems,
+            cache_config: @cache_config,
+            s3_client: @s3_client
+          )
+          stack_results[stack.name] = sub_result
+          all_fn_results.concat(sub_result.function_results)
+          all_layer_results.concat(sub_result.layer_results)
+          all_diagnostics.concat(sub_result.diagnostics)
+        end
+
+        manifest_path = File.join(output_dir, 'manifest.json')
+        manifest_data = Compiler::Manifest.generate(
+          application: application,
+          function_results: all_fn_results,
+          layer_results: all_layer_results,
+          output_path: manifest_path
+        )
+
+        primary_template = stack_results.values.first&.template_path || File.join(output_dir, 'template.yml')
+        primary_data = stack_results.values.first&.template_data || {}
+
+        BuildResult.new(
+          application: application,
+          function_results: all_fn_results,
+          layer_results: all_layer_results,
+          template_path: primary_template,
+          template_data: primary_data,
+          manifest_path: manifest_path,
+          manifest_data: manifest_data,
+          diagnostics: all_diagnostics.uniq,
+          build_logs: @build_logs,
+          stack_results: stack_results
+        )
+      rescue Veltrunode::ValidationError
+        raise
+      rescue StandardError => e
+        raise BuildError, "Multi-stack build failed: #{e.message}"
+      end
 
       def extract_layer_name(layer)
         if layer.respond_to?(:name)

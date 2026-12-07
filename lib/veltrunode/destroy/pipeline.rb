@@ -95,6 +95,17 @@ module Veltrunode
       end
 
       def execute
+        if multi_stack_enabled?
+          return MultiStackOrchestrator.execute(
+            application,
+            source_dir: source_dir,
+            options: options,
+            on_preview: on_preview,
+            on_progress: on_progress,
+            prompter: prompter
+          )
+        end
+
         # 1. AWS アカウント・リージョン検証
         guard_diags = step_aws_guard!
 
@@ -252,8 +263,18 @@ module Veltrunode
         )
       end
 
+      def multi_stack_enabled?
+        return false if options[:stack_sub_destroy]
+
+        application.respond_to?(:multi_stack?) && application.multi_stack?
+      end
+
       def default_stack_name
-        "#{application.name}-#{application.stage}"
+        if application.respond_to?(:effective_stack_name)
+          application.effective_stack_name
+        else
+          "#{application.name}-#{application.stage}"
+        end
       end
 
       def resolve_stack_destroyer
@@ -262,3 +283,5 @@ module Veltrunode
     end
   end
 end
+
+require_relative 'multi_stack_orchestrator'

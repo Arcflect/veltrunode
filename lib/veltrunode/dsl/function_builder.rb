@@ -1101,7 +1101,8 @@ module Veltrunode
         path_val = hash[:local_path] || hash['local_path'] ||
                    hash[:local_mount_path] || hash['local_mount_path'] ||
                    hash[:path] || hash['path']
-        arn_val = hash[:arn] || hash['arn'] || hash[:access_point_source] || hash['access_point_source']
+        arn_val = hash[:arn] || hash['arn'] || hash[:access_point_arn] || hash['access_point_arn'] ||
+                  hash[:access_point_source] || hash['access_point_source']
 
         normalized[:name] = name_val.to_s if name_val
         normalized[:local_path] = path_val.to_s if path_val
