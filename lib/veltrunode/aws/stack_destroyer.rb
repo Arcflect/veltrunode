@@ -169,7 +169,11 @@ module Veltrunode
       private
 
       def default_stack_name
-        "#{@application.name}-#{@application.stage}"
+        if @application.respond_to?(:effective_stack_name)
+          @application.effective_stack_name
+        else
+          "#{@application.name}-#{@application.stage}"
+        end
       end
 
       def client

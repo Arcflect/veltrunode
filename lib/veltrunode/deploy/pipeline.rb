@@ -150,6 +150,18 @@ module Veltrunode
       end
 
       def execute
+        if multi_stack_enabled?
+          return MultiStackOrchestrator.execute(
+            application,
+            source_dir: source_dir,
+            options: options,
+            on_progress: on_progress,
+            on_plan: on_plan,
+            prompter: prompter,
+            on_hook: on_hook
+          )
+        end
+
         if blue_green_enabled?
           return BlueGreenOrchestrator.execute(
             application,
@@ -297,6 +309,12 @@ module Veltrunode
 
       private
 
+      def multi_stack_enabled?
+        return false if options[:stack_sub_deploy]
+
+        application.respond_to?(:multi_stack?) && application.multi_stack?
+      end
+
       def blue_green_enabled?
         return false if options[:blue_green_sub_deploy] || options[:blue_green] == false
 
@@ -319,8 +337,13 @@ module Veltrunode
       end
 
       def build_hook_context(cs_result:, build_result:, outputs:, deploy_status:, extra: {})
+        default_name = if application.respond_to?(:effective_stack_name)
+                         application.effective_stack_name
+                       else
+                         "#{application.name}-#{application.stage}"
+                       end
         ctx = {
-          stack_name: cs_result&.stack_name || "#{application.name}-#{application.stage}",
+          stack_name: cs_result&.stack_name || default_name,
           change_set_name: cs_result&.change_set_name,
           changes_count: cs_result&.changes&.size,
           template_path: build_result.respond_to?(:template_path) ? build_result.template_path : nil,
@@ -679,3 +702,4 @@ module Veltrunode
 end
 
 require_relative 'blue_green_orchestrator'
+require_relative 'multi_stack_orchestrator'

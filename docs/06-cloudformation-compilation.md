@@ -538,3 +538,51 @@ Veltrunode.application "my-app" do
   aws region: "ap-northeast-1", artifact_bucket: "my-deployment-bucket"
 end
 ```
+
+## マルチスタック構成とクロススタック参照 (Multi-Stack Export / ImportValue)
+
+大規模なインフラ構成において、VPC / EFS などのネットワーク基盤層と Lambda アプリケーション層を個別の CloudFormation スタックへ分割する場合、`Veltrunodefile` 内に `stack` ブロックを宣言できます。
+
+```ruby
+Veltrunode.application "enterprise-app" do
+  aws region: "ap-northeast-1", account: "123456789012"
+  stage :prod
+
+  stack :network do
+    managed_file_system :shared_storage do
+      vpc_id ref(:vpc_id)
+      subnet_ids [ref(:private_subnet_a), ref(:private_subnet_b)]
+      local_path "/mnt/shared"
+    end
+
+    export :private_subnet_a_id, value: ref(:private_subnet_a), description: "Primary private subnet ID"
+  end
+
+  stack :app, depends_on: :network do
+    function :api do
+      handler "api.handler"
+      runtime "ruby3.3"
+      vpc_reference subnet_ids: [import_value(:network, :private_subnet_a_id)],
+                    security_group_ids: [import_value(:network, :shared_storage_lambda_security_group_id)]
+      efs_mount :shared_storage,
+                access_point_arn: import_value(:network, :shared_storage_access_point_arn),
+                local_path: "/mnt/shared"
+      environment EFS_AP_ARN: import_value(:network, :shared_storage_access_point_arn)
+    end
+  end
+end
+```
+
+### スタック名および Export / ImportValue の決定論的命名規則
+
+- **CloudFormation スタック名**: `"#{app.name}-#{app.stage}-#{stack.name}"`（例: `enterprise-app-prod-network`, `enterprise-app-prod-app`）。`stack_name:` オプションで明示指定も可能です。
+- **自動・明示 Export**:
+  - 各リソースの自動出力（`SharedStorageAccessPointArn`, `SharedStorageLambdaSecurityGroupId`, `ApiFunctionArn` 等）および `export :key, value: ...` 宣言は、`Outputs.<OutputKey>.Export.Name` として `{ 'Fn::Sub' => '${AWS::StackName}-<OutputKey>' }`（明示 `export_name:` 指定時はその値）でエクスポートされます。
+- **`Fn::ImportValue` の解決**:
+  - `import_value(:network, :shared_storage_access_point_arn)`（エイリアス: `stack_output`, `from_stack`）は、参照先スタックの決定論的スタック名と PascalCase 出力キーから `{ 'Fn::ImportValue' => 'enterprise-app-prod-network-SharedStorageAccessPointArn' }` へ自動的にコンパイルされます。
+  - 明示的な `depends_on` が省略されていても、`import_value` から参照先スタックへの暗黙的な依存エッジが `StackGraph` へ自動登録されます。
+- **ビルド成果物構造**:
+  - マルチスタック構成の `veltrunode build` では、トポロジカルソート順に各スタックをコンパイルし、`build/stacks/<stack_name>/template.yml` および `build/stacks/<stack_name>/manifest.json` を生成するとともに、ルート `build/manifest.json` へ `stacks`、`deploy_order`、`destroy_order` を記録します。
+- **自動デプロイ順と逆順破棄**:
+  - `veltrunode deploy`: `StackGraph#deploy_order` のトポロジカルソート順（例: `network` → `app`）に各スタックを順次デプロイします。途中で失敗した場合は依存する後続スタックのデプロイを中断します。
+  - `veltrunode destroy`: `StackGraph#destroy_order` の逆順（例: `app` → `network`）に各スタックを破棄します。依存元スタックの破棄に失敗した場合は、Export 参照を保護するため基盤スタックの破棄を中断します。
