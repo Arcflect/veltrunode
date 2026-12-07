@@ -15,7 +15,8 @@ module Veltrunode
                   :diagnostics,
                   :build_logs,
                   :size_diagnostics,
-                  :cache_prune_result
+                  :cache_prune_result,
+                  :stack_results
 
       def initialize(
         application:,
@@ -30,7 +31,8 @@ module Veltrunode
         diagnostics: [],
         build_logs: [],
         size_diagnostics: nil,
-        cache_prune_result: nil
+        cache_prune_result: nil,
+        stack_results: {}
       )
         @application = application
         @function_results = Array(function_results).freeze
@@ -45,8 +47,13 @@ module Veltrunode
         @build_logs = Array(build_logs).map(&:to_s).freeze
         @size_diagnostics = size_diagnostics
         @cache_prune_result = cache_prune_result
+        @stack_results = (stack_results || {}).dup.freeze
 
         freeze
+      end
+
+      def multi_stack?
+        !@stack_results.empty?
       end
 
       def functions_count
@@ -108,6 +115,7 @@ module Veltrunode
         res['sbom_path'] = @sbom_path if @sbom_path
         res['size_diagnostics'] = @size_diagnostics.to_h if @size_diagnostics.respond_to?(:to_h)
         res['cache_prune'] = @cache_prune_result.to_h if @cache_prune_result.respond_to?(:to_h)
+        res['stacks'] = @stack_results.transform_values(&:to_h) if multi_stack?
         res
       end
     end

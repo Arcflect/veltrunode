@@ -178,7 +178,11 @@ module Veltrunode
               raise ValidationError, "SecretValue cannot be embedded into CloudFormation templates (env var '#{k}')"
             end
 
-            memo[k.to_s] = v.is_a?(Hash) || v.is_a?(Array) ? v : v.to_s
+            memo[k.to_s] = if v.is_a?(Hash) || v.is_a?(Array) || v.respond_to?(:resolve_export_name)
+                             v
+                           else
+                             v.to_s
+                           end
           end
         end
 
@@ -241,6 +245,8 @@ module Veltrunode
             if sub.is_a?(Hash)
               ref_sym = sub[:ref] || sub['ref']
               ref_sym ? { 'Ref' => LogicalId.pascalize(ref_sym) } : sub
+            elsif sub.respond_to?(:resolve_export_name)
+              sub
             elsif !sub.is_a?(Symbol) && sub.respond_to?(:name)
               { 'Ref' => LogicalId.pascalize(sub.name) }
             elsif sub.is_a?(Symbol)
@@ -346,7 +352,7 @@ module Veltrunode
           return sg_ids if sg_ids.is_a?(Hash)
 
           Array(sg_ids).map do |id|
-            if id.is_a?(Hash)
+            if id.is_a?(Hash) || id.respond_to?(:resolve_export_name)
               id
             elsif id.respond_to?(:name) || id.is_a?(Symbol)
               name = id.respond_to?(:name) ? id.name : id
@@ -367,7 +373,7 @@ module Veltrunode
 
             if layer_map.key?(layer_name) || layer_map.key?(layer_entry)
               layer_map[layer_name] || layer_map[layer_entry]
-            elsif layer_entry.is_a?(Hash)
+            elsif layer_entry.is_a?(Hash) || layer_entry.respond_to?(:resolve_export_name)
               layer_entry
             elsif layer_name.start_with?('arn:')
               layer_name
@@ -400,6 +406,7 @@ module Veltrunode
                            mount_entry[:symbolic_name] || mount_entry['symbolic_name'] ||
                            mount_entry[:mount] || mount_entry['mount']
               raw_arn = mount_entry[:arn] || mount_entry['arn'] || mount_entry['Arn'] ||
+                        mount_entry[:access_point_arn] || mount_entry['access_point_arn'] ||
                         mount_entry[:access_point_source] || mount_entry['access_point_source']
 
               if raw_arn.nil? && mount_name && mount_map.key?(mount_name.to_s)
@@ -466,7 +473,7 @@ module Veltrunode
         end
 
         def format_arn_or_ref(val)
-          return val if val.is_a?(Hash)
+          return val if val.is_a?(Hash) || val.respond_to?(:resolve_export_name)
 
           val_str = val.to_s
           if val_str.start_with?('arn:')
