@@ -14,6 +14,7 @@ module Veltrunode
   class CLI
     # 終了コード体系の定義
     EXIT_SUCCESS = 0
+    EXIT_DRIFT_DETECTED = 1
     EXIT_INVALID_INPUT = 2
     EXIT_VALIDATION_FAILED = 3
     EXIT_AWS_AUTH_FAILED = 4
@@ -94,6 +95,8 @@ module Veltrunode
           execute_tail
         elsif match_command?('metrics')
           execute_metrics
+        elsif match_command?('drift detect') || match_command?('drift')
+          execute_drift_detect
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -351,6 +354,12 @@ module Veltrunode
         elsif (idx = @argv.find_index { |arg| arg.start_with?('--stack=') })
           @options[:stack] = @argv[idx].split('=', 2)[1]
           @argv.delete_at(idx)
+        end
+
+        # --fail-on-drift フラグの抽出 (Drift Detection)
+        if @argv.include?('--fail-on-drift')
+          @options[:fail_on_drift] = true
+          @argv.delete('--fail-on-drift')
         end
 
         # --period オプションの抽出
@@ -1956,6 +1965,123 @@ module Veltrunode
         @loaded_application ||= file_path ? Veltrunode::SettingsLoader.load(file_path: file_path) : Veltrunode::SettingsLoader.load
       end
 
+      def execute_drift_detect
+        @current_command = 'drift detect'
+        explicit_arg = @argv.first
+        application = load_application_for_drift(explicit_arg)
+        target_stacks = resolve_drift_target_stacks(application, explicit_arg)
+        region = @options[:region] || (application.respond_to?(:region) ? application.region : nil)
+
+        reports = target_stacks.map do |stack_name|
+          Veltrunode::AWS::DriftDetector.detect(
+            application: application,
+            stack_name: stack_name,
+            region: region
+          )
+        end
+
+        any_drifted = reports.any?(&:drifted?)
+        fail_on_drift = @options[:fail_on_drift] ? true : false
+        exit_code = any_drifted && fail_on_drift ? EXIT_DRIFT_DETECTED : EXIT_SUCCESS
+        all_diags = reports.flat_map(&:diagnostics)
+
+        if @options[:format] == :json
+          status_str = exit_code == EXIT_SUCCESS ? 'success' : 'error'
+          data = if reports.size == 1
+                   reports.first.to_h.merge('fail_on_drift' => fail_on_drift, 'exit_code' => exit_code)
+                 else
+                   {
+                     'drifted' => any_drifted,
+                     'stacks_count' => reports.size,
+                     'drifted_stacks_count' => reports.count(&:drifted?),
+                     'stacks' => reports.map(&:to_h),
+                     'fail_on_drift' => fail_on_drift,
+                     'exit_code' => exit_code
+                   }
+                 end
+          output_json(command: 'drift detect', status: status_str, diagnostics: all_diags, data: data)
+        else
+          reports.each { |report| print_drift_report_text(report) }
+          if any_drifted && fail_on_drift
+            $stdout.puts '[FAIL] Drift detected and --fail-on-drift is enabled (exiting with code 1).'
+          end
+        end
+
+        exit_code
+      rescue Veltrunode::AWS::DriftDetectionError => e
+        handle_error(e.message, e.exit_code)
+      end
+
+      def load_application_for_drift(explicit_arg)
+        app = load_application!
+        app = app.with_stage(@options[:stage]) if @options[:stage] && app.respond_to?(:with_stage)
+        app
+      rescue StandardError
+        return nil if explicit_arg || @options[:stack]
+
+        raise
+      end
+
+      def resolve_drift_target_stacks(application, explicit_arg)
+        requested = explicit_arg || @options[:stack]
+        if requested && !requested.to_s.strip.empty?
+          if application.respond_to?(:multi_stack?) && application.multi_stack?
+            matched = application.stacks[requested.to_s]
+            return [matched.cloudformation_stack_name(application)] if matched
+          end
+          return [requested.to_s.strip]
+        end
+
+        if application.respond_to?(:multi_stack?) && application.multi_stack?
+          require_relative 'graph/stack_graph'
+          return Veltrunode::Graph::StackGraph.build(application).deploy_order.map do |stack|
+            stack.cloudformation_stack_name(application)
+          end
+        end
+
+        if application.respond_to?(:effective_stack_name)
+          [application.effective_stack_name]
+        else
+          ["#{application.name}-#{application.stage}"]
+        end
+      end
+
+      def print_drift_report_text(report)
+        $stdout.puts '=' * 80
+        $stdout.puts '  Veltrunode CloudFormation Drift Detection Report'
+        $stdout.puts '=' * 80
+        $stdout.puts "Stack Name:           #{report.stack_name}"
+        $stdout.puts "Detection ID:         #{report.stack_drift_detection_id}"
+        $stdout.puts "Stack Drift Status:   #{report.stack_drift_status}"
+        $stdout.puts "Detection Status:     #{report.detection_status}"
+        if report.detection_status_reason && !report.detection_status_reason.empty?
+          $stdout.puts "Status Reason:        #{report.detection_status_reason}"
+        end
+        $stdout.puts "Drifted Resources:    #{report.drifted_stack_resource_count} / #{report.resource_drifts.size}"
+
+        if report.drifted_resources.empty?
+          $stdout.puts "\nNo drift detected. All resources are IN_SYNC."
+        else
+          $stdout.puts "\nDrifted Resource Details:"
+          report.drifted_resources.each do |res|
+            $stdout.puts "  [#{res.stack_resource_drift_status}] #{res.logical_resource_id} (#{res.resource_type})"
+            $stdout.puts "    Physical ID: #{res.physical_resource_id}" if res.physical_resource_id
+            if res.deleted?
+              $stdout.puts '    Status: Resource has been deleted outside of CloudFormation.'
+            elsif !res.property_differences.empty?
+              $stdout.puts '    Property Differences:'
+              res.property_differences.each do |diff|
+                $stdout.puts "      [#{diff.symbol_tag}] #{diff.property_path} (#{diff.difference_type})"
+                $stdout.puts "          - Expected: #{diff.expected_value}" unless diff.expected_value.nil?
+                $stdout.puts "          + Actual:   #{diff.actual_value}" unless diff.actual_value.nil?
+              end
+            end
+          end
+        end
+
+        $stdout.puts '=' * 80
+      end
+
       # ヘルプ・バージョン・エラー表示
 
       def print_version
@@ -1998,6 +2124,7 @@ module Veltrunode
             --skip-hooks             Skip pre_deploy / post_deploy / on_failure lifecycle hooks
             --no-rollback            Disable automatic stack rollback when a post_deploy hook fails
             --stack <name>           Target a specific stack in multi-stack applications
+            --fail-on-drift          Exit with code 1 when drift is detected (for CI)
             --period <duration>      Time period for metrics (e.g. 1h, 24h, 7d, default: 24h)
 
           Commands:
@@ -2018,6 +2145,7 @@ module Veltrunode
             schedule preview NAME      # Preview future run times for schedule
             tail NAME [NAME2...]       # Stream CloudWatch Logs for Lambda functions in real time
             metrics [NAME]             # Display CloudWatch metrics for Lambda functions
+            drift detect [STACK]       # Detect CloudFormation stack drift and display property diffs
         HELP
 
         if @options[:format] == :json
@@ -2042,7 +2170,9 @@ module Veltrunode
               description: 'Prune local build cache (.veltrunode/cache) by LRU and expiration' },
             { name: 'schedule preview NAME', description: 'Preview future run times for schedule' },
             { name: 'tail NAME [NAME2...]', description: 'Stream CloudWatch Logs for Lambda functions in real time' },
-            { name: 'metrics [NAME]', description: 'Display CloudWatch metrics for Lambda functions' }
+            { name: 'metrics [NAME]', description: 'Display CloudWatch metrics for Lambda functions' },
+            { name: 'drift detect [STACK]',
+              description: 'Detect CloudFormation stack drift and display property diffs' }
           ]
           output_json_success({ 'commands' => commands }, command: 'help')
         else
