@@ -142,9 +142,27 @@ CloudWatch Metrics を用いて、Lambda 関数の主要メトリクス（Invoca
   - `Throttles`: スロットル発生回数合計（Sum）
   - `Duration (p50, p95, p99)`: 実行所要時間の 50/95/99 パーセンタイル値（ミリ秒）
 
+### `veltrunode drift detect [STACK_NAME]`
+CloudFormation の `DetectStackDrift` API を呼び出してスタックのドリフト検出を開始し、完了までポーリング待機（`DescribeStackDriftDetectionStatus`）した上で、`DescribeStackResourceDrifts` により手動変更されたリソースおよびプロパティ単位の詳細差分をレポート表示します。
+
+- **引数**:
+  - `STACK_NAME`（任意）: 対象スタック名（またはマルチスタック構成の論理スタック名）。省略時は `Veltrunodefile` から対象スタックを自動決定します（マルチスタック構成では全スタックを検査）。
+- **オプション**:
+  - `--fail-on-drift`: ドリフトが検出された場合に終了コード `1` で終了（CI パイプラインでの定期ドリフト監視向け）
+  - `--stack <name>`: マルチスタック構成時の対象スタック論理名、または任意の CloudFormation スタック名
+  - `--stage <stage>`: 対象ステージの上書き指定
+  - `--region <region>`: AWS リージョン（Veltrunodefile または環境変数 `AWS_REGION` を上書き指定）
+  - `--format <text|json>`: 出力形式（デフォルト: `text`）
+  - `--file <path>`: カスタム `Veltrunodefile` のパス
+- **差分レポート内容**:
+  - スタック全体のドリフト状態（`IN_SYNC` / `DRIFTED`）、検出 ID、乖離リソース件数
+  - ドリフト発生リソースの論理 ID・物理 ID・リソース型・状態（`[MODIFIED]` / `[DELETED]`）
+  - プロパティ単位の差分（`[~]` 変更 `NOT_EQUAL`、`[+]` 追加 `ADD`、`[-]` 削除 `REMOVE`）と Expected / Actual 値の並列表示
+
 ## 終了コード (Exit Codes)
 
 - 0: 成功
+- 1: ドリフト検出（`veltrunode drift detect --fail-on-drift` 指定時）
 - 2: 無効な入力（不正な引数、イベントファイル不在・不正JSON、タイムアウト、ハンドラー実行エラー等）
 - 3: バリデーション失敗
 - 4: AWS認証失敗 / アカウント情報の不整合
