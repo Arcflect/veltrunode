@@ -14,6 +14,24 @@
 ### `veltrunode plan`
 必要に応じて一時的なアーティファクトをアップロードし、CloudFormationの変更セット（Change Set）を作成して、リソースの作成・更新・削除・置換の影響を表示します。この段階では変更セットは実行されません。
 
+### `veltrunode diff [STACK_NAME]`
+CloudFormation Change Set を作成せずに、現在 AWS にデプロイされているテンプレート（`GetTemplate` API で自動取得）と、ローカルの `Veltrunodefile` からコンパイルしたテンプレートを正規化（キーソート済み YAML 変換）した上で比較し、色付き unified diff を高速表示します。
+
+- **引数**:
+  - `STACK_NAME`（任意）: 対象スタック名（またはマルチスタック構成の論理スタック名）。省略時は `Veltrunodefile` から対象スタックを自動決定します（マルチスタック構成ではトポロジカル順に全スタックを比較）。
+- **オプション**:
+  - `--no-color` / `--color`: ANSI カラーハイライトの無効化／有効化（環境変数 `NO_COLOR` にも対応）
+  - `--context <num>`: unified diff の前後コンテキスト行数（デフォルト: `3`）
+  - `--stack <name>`: マルチスタック構成時の対象スタック論理名、または任意の CloudFormation スタック名
+  - `--stage <stage>`: 対象ステージの上書き指定
+  - `--region <region>`: AWS リージョン
+  - `--format <text|json>`: 出力形式（デフォルト: `text`）
+  - `--file <path>`: カスタム `Veltrunodefile` のパス
+- **視覚的ハイライト表示**:
+  - リソース変更サマリー（追加 `[+]` 緑、変更 `[~]` 黄、削除 `[-]` 赤）
+  - unified diff 本体（追加行: 緑、削除行: 赤、変更行ペア内の差分箇所: 下線・太字インライン強調、ハンクヘッダー: シアン）
+  - AWS 上にスタックが未存在の場合は新規スタック（`[NEW STACK]`）として全リソースを追加差分表示します。
+
 ### `veltrunode deploy`
 検証（validate）、ビルド（build）、計画（plan）を実行し、設定されたステージポリシーに従って明示的な承認を取得した後に、変更セットを実行します。`Veltrunodefile` に `hooks` ブロック（`pre_deploy`, `post_deploy`, `on_failure`）が定義されている場合は、デプロイライフサイクルの各タイミングでフックを自動実行します。
 

@@ -42,7 +42,9 @@ module Veltrunode
           runtime: 'ruby',
           count: 10,
           follow: true,
-          period: '24h'
+          period: '24h',
+          color: ENV.fetch('NO_COLOR', '').empty?,
+          context_lines: 3
         }
         @current_command = nil
       end
@@ -69,6 +71,8 @@ module Veltrunode
           execute_build
         elsif match_command?('plan')
           execute_plan
+        elsif match_command?('diff')
+          execute_diff
         elsif match_command?('deploy')
           execute_deploy
         elsif match_command?('invoke local')
@@ -360,6 +364,27 @@ module Veltrunode
         if @argv.include?('--fail-on-drift')
           @options[:fail_on_drift] = true
           @argv.delete('--fail-on-drift')
+        end
+
+        # --color / --no-color フラグの抽出 (Diff)
+        if @argv.include?('--no-color')
+          @options[:color] = false
+          @argv.delete('--no-color')
+        elsif @argv.include?('--color')
+          @options[:color] = true
+          @argv.delete('--color')
+        end
+
+        # --context オプションの抽出 (Diff)
+        if (idx = @argv.index('--context'))
+          if (val = @argv[idx + 1])
+            @options[:context_lines] = val.to_i
+            @argv.delete_at(idx + 1)
+          end
+          @argv.delete_at(idx)
+        elsif (idx = @argv.find_index { |arg| arg.start_with?('--context=') })
+          @options[:context_lines] = @argv[idx].split('=', 2)[1].to_i
+          @argv.delete_at(idx)
         end
 
         # --period オプションの抽出
@@ -1965,6 +1990,118 @@ module Veltrunode
         @loaded_application ||= file_path ? Veltrunode::SettingsLoader.load(file_path: file_path) : Veltrunode::SettingsLoader.load
       end
 
+      def execute_diff
+        @current_command = 'diff'
+        application = load_application!
+        if @options[:stage] && application.respond_to?(:with_stage)
+          application = application.with_stage(@options[:stage])
+        end
+        region = @options[:region] || (application.respond_to?(:region) ? application.region : nil)
+        targets = resolve_diff_targets(application, @argv.first)
+
+        results = targets.map do |target|
+          Veltrunode::AWS::TemplateDiffer.diff(
+            application: target[:application],
+            stack_name: target[:stack_name],
+            region: region,
+            context_lines: @options[:context_lines]
+          )
+        end
+
+        if @options[:format] == :json
+          data = if results.size == 1
+                   results.first.to_h
+                 else
+                   {
+                     'has_changes' => results.any?(&:changes?),
+                     'stacks_count' => results.size,
+                     'stacks' => results.map(&:to_h)
+                   }
+                 end
+          output_json_success(data, command: 'diff')
+        else
+          use_color = @options[:color] ? true : false
+          results.each { |res| print_template_diff_text(res, use_color: use_color) }
+        end
+
+        EXIT_SUCCESS
+      rescue Veltrunode::AWS::TemplateDiffError => e
+        handle_error(e.message, e.exit_code)
+      end
+
+      def resolve_diff_targets(application, explicit_arg)
+        requested = explicit_arg || @options[:stack]
+        if application.respond_to?(:multi_stack?) && application.multi_stack?
+          require_relative 'graph/stack_graph'
+          graph = Veltrunode::Graph::StackGraph.build(application)
+          stacks = if requested && !requested.to_s.strip.empty?
+                     matched = application.stacks[requested.to_s]
+                     unless matched
+                       raise Veltrunode::ValidationError,
+                             "Stack '#{requested}' is not defined in application '#{application.name}'."
+                     end
+                     [matched]
+                   else
+                     graph.deploy_order
+                   end
+
+          return stacks.map do |st|
+            stack_app = st.to_application(application)
+            { application: stack_app, stack_name: stack_app.effective_stack_name }
+          end
+        end
+
+        stack_name = if requested && !requested.to_s.strip.empty?
+                       requested.to_s.strip
+                     elsif application.respond_to?(:effective_stack_name)
+                       application.effective_stack_name
+                     else
+                       "#{application.name}-#{application.stage}"
+                     end
+        [{ application: application, stack_name: stack_name }]
+      end
+
+      def print_template_diff_text(res, use_color: true)
+        status_tag = res.remote_exists? ? '' : ' [NEW STACK]'
+        $stdout.puts '=' * 80
+        $stdout.puts "  Veltrunode Template Diff: #{res.stack_name}#{status_tag}"
+        $stdout.puts '=' * 80
+
+        unless res.changes?
+          $stdout.puts "No differences detected between deployed stack '#{res.stack_name}' and local template."
+          $stdout.puts '=' * 80
+          return
+        end
+
+        print_diff_resource_summary(res, use_color: use_color)
+        $stdout.puts "Lines: +#{res.added_lines} / -#{res.removed_lines}"
+        $stdout.puts '-' * 80
+        diff_body = use_color ? res.colored_diff : res.unified_diff
+        $stdout.print diff_body
+        $stdout.puts '=' * 80
+      end
+
+      def print_diff_resource_summary(res, use_color: true)
+        add_lbl = colorize("+#{res.added_resources.size} added", "\e[32m", use_color)
+        mod_lbl = colorize("~#{res.modified_resources.size} modified", "\e[33m", use_color)
+        rem_lbl = colorize("-#{res.removed_resources.size} removed", "\e[31m", use_color)
+        $stdout.puts "Resources: #{add_lbl}, #{mod_lbl}, #{rem_lbl}"
+
+        res.added_resources.each do |id|
+          $stdout.puts "  #{colorize("[+] #{id}", "\e[32m", use_color)}"
+        end
+        res.modified_resources.each do |id|
+          $stdout.puts "  #{colorize("[~] #{id}", "\e[33m", use_color)}"
+        end
+        res.removed_resources.each do |id|
+          $stdout.puts "  #{colorize("[-] #{id}", "\e[31m", use_color)}"
+        end
+      end
+
+      def colorize(text, ansi_code, enabled)
+        enabled ? "#{ansi_code}#{text}\e[0m" : text
+      end
+
       def execute_drift_detect
         @current_command = 'drift detect'
         explicit_arg = @argv.first
@@ -2125,6 +2262,8 @@ module Veltrunode
             --no-rollback            Disable automatic stack rollback when a post_deploy hook fails
             --stack <name>           Target a specific stack in multi-stack applications
             --fail-on-drift          Exit with code 1 when drift is detected (for CI)
+            --no-color               Disable ANSI colored output for diff
+            --context <num>          Number of context lines in unified diff (default: 3)
             --period <duration>      Time period for metrics (e.g. 1h, 24h, 7d, default: 24h)
 
           Commands:
@@ -2132,6 +2271,7 @@ module Veltrunode
             validate                   # Validate Veltrunodefile schema and settings
             build                      # Build functions and layers
             plan                       # Generate execution plan
+            diff [STACK]               # Show colored unified diff between deployed and local template
             deploy                     # Deploy application stack
             invoke local NAME          # Execute Lambda function locally
             destroy                    # Destroy application stack
@@ -2154,6 +2294,8 @@ module Veltrunode
             { name: 'validate', description: 'Validate Veltrunodefile schema and settings' },
             { name: 'build', description: 'Build functions and layers' },
             { name: 'plan', description: 'Generate execution plan' },
+            { name: 'diff [STACK]',
+              description: 'Show colored unified diff between deployed and local template' },
             { name: 'deploy', description: 'Deploy application stack' },
             { name: 'invoke local NAME', description: 'Execute Lambda function locally' },
             { name: 'destroy', description: 'Destroy application stack' },
