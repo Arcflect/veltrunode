@@ -1,9 +1,253 @@
 # frozen_string_literal: true
 
+require 'json'
+require 'time'
 require_relative '../diagnostics/diagnostic'
 
 module Veltrunode
   module AWS
+    # ロールバックの根本原因リソースおよびエラー情報を表す値オブジェクト
+    class RollbackRootCause
+      attr_reader :logical_resource_id,
+                  :physical_resource_id,
+                  :resource_type,
+                  :resource_status,
+                  :error_message,
+                  :code,
+                  :category,
+                  :suggested_action,
+                  :timestamp
+
+      def initialize(
+        logical_resource_id:,
+        resource_type:,
+        resource_status:,
+        error_message:,
+        code:,
+        category:,
+        suggested_action:,
+        physical_resource_id: nil,
+        timestamp: nil
+      )
+        @logical_resource_id = logical_resource_id.to_s.freeze
+        @physical_resource_id = physical_resource_id&.to_s&.freeze
+        @resource_type = resource_type.to_s.freeze
+        @resource_status = resource_status.to_s.freeze
+        @error_message = error_message.to_s.freeze
+        @code = code.to_s.freeze
+        @category = category.to_s.freeze
+        @suggested_action = suggested_action.to_s.freeze
+        @timestamp = timestamp
+        freeze
+      end
+
+      def to_h
+        {
+          'logical_resource_id' => @logical_resource_id,
+          'physical_resource_id' => @physical_resource_id,
+          'resource_type' => @resource_type,
+          'resource_status' => @resource_status,
+          'error_message' => @error_message,
+          'code' => @code,
+          'category' => @category,
+          'suggested_action' => @suggested_action,
+          'timestamp' => @timestamp.respond_to?(:iso8601) ? @timestamp.iso8601 : @timestamp&.to_s
+        }.compact
+      end
+    end
+
+    # ロールバック診断結果および通知用ペイロード生成を担う構造化レポート
+    class RollbackReport
+      PAYLOAD_SCHEMA_VERSION = '1.0'
+      EVENT_NAME = 'veltrunode.deploy.rollback'
+
+      attr_reader :stack_name,
+                  :application_name,
+                  :stage,
+                  :region,
+                  :change_set_name,
+                  :trigger,
+                  :root_causes,
+                  :diagnostics,
+                  :events,
+                  :logs_excerpt,
+                  :occurred_at
+
+      def initialize(
+        stack_name:,
+        root_causes: [],
+        diagnostics: [],
+        events: [],
+        application_name: nil,
+        stage: nil,
+        region: nil,
+        change_set_name: nil,
+        trigger: 'cloudformation_rollback',
+        logs_excerpt: nil,
+        occurred_at: Time.now.utc
+      )
+        @stack_name = stack_name.to_s.freeze
+        @application_name = application_name&.to_s&.freeze
+        @stage = stage&.to_s&.freeze
+        @region = region&.to_s&.freeze
+        @change_set_name = change_set_name&.to_s&.freeze
+        @trigger = trigger.to_s.freeze
+        @root_causes = Array(root_causes).freeze
+        @diagnostics = Array(diagnostics).freeze
+        @events = Array(events).freeze
+        @logs_excerpt = logs_excerpt&.to_s&.freeze
+        @occurred_at = occurred_at.is_a?(Time) ? occurred_at.utc : Time.now.utc
+        freeze
+      end
+
+      def primary_cause
+        @root_causes.first
+      end
+
+      def summary
+        if primary_cause
+          "Stack '#{@stack_name}' rolled back: Resource '#{primary_cause.logical_resource_id}' " \
+            "(#{primary_cause.resource_type}) failed: #{primary_cause.error_message}"
+        elsif @diagnostics.first
+          @diagnostics.first.summary
+        else
+          "Stack '#{@stack_name}' deployment failed and rolled back."
+        end
+      end
+
+      # 通知チャネル向け構造化ペイロード（Hash）を生成します
+      #
+      # @param format [Symbol, String] :generic, :slack, :discord, :sns
+      # @return [Hash]
+      def to_notification_payload(format: :generic)
+        case format.to_s.strip.downcase
+        when 'slack'
+          build_slack_payload
+        when 'discord'
+          build_discord_payload
+        when 'sns'
+          build_sns_payload
+        else
+          build_generic_payload
+        end
+      end
+
+      def to_notification_json(format: :generic, pretty: false)
+        payload = to_notification_payload(format: format)
+        pretty ? JSON.pretty_generate(payload) : JSON.generate(payload)
+      end
+
+      def to_h
+        build_generic_payload
+      end
+
+      private
+
+      def build_generic_payload
+        data = {
+          'schema_version' => PAYLOAD_SCHEMA_VERSION,
+          'event' => EVENT_NAME,
+          'severity' => 'error',
+          'occurred_at' => @occurred_at.iso8601,
+          'application' => @application_name,
+          'stage' => @stage,
+          'region' => @region,
+          'stack_name' => @stack_name,
+          'change_set_name' => @change_set_name,
+          'trigger' => @trigger,
+          'summary' => summary,
+          'root_cause' => primary_cause&.to_h,
+          'root_causes' => @root_causes.map(&:to_h),
+          'diagnostics' => @diagnostics.map { |d| d.respond_to?(:to_h) ? d.to_h : d },
+          'recent_events' => @events.first(10).map { |e| e.respond_to?(:to_h) ? e.to_h : e }
+        }
+        data['logs_excerpt'] = @logs_excerpt if @logs_excerpt && !@logs_excerpt.empty?
+        data.compact
+      end
+
+      def build_slack_payload
+        cause = primary_cause
+        fields = [
+          { 'title' => 'Stack', 'value' => @stack_name, 'short' => true },
+          { 'title' => 'Stage / Region', 'value' => "#{@stage || '-'} / #{@region || '-'}", 'short' => true }
+        ]
+        if cause
+          fields << { 'title' => 'Root Cause Resource',
+                      'value' => "#{cause.logical_resource_id} (#{cause.resource_type})", 'short' => true }
+          fields << { 'title' => 'Error Code', 'value' => "#{cause.code} (#{cause.category})", 'short' => true }
+          fields << { 'title' => 'Error Message', 'value' => cause.error_message, 'short' => false }
+          fields << { 'title' => 'Suggested Action', 'value' => cause.suggested_action, 'short' => false }
+        end
+        if @logs_excerpt && !@logs_excerpt.empty?
+          fields << { 'title' => 'Logs Excerpt', 'value' => "```#{@logs_excerpt[0, 1000]}```", 'short' => false }
+        end
+
+        {
+          'text' => ":rotating_light: Veltrunode Rollback Alert — #{@stack_name}",
+          'attachments' => [
+            {
+              'color' => 'danger',
+              'title' => summary,
+              'fields' => fields,
+              'footer' => 'Veltrunode Rollback Diagnoser',
+              'ts' => @occurred_at.to_i
+            }
+          ]
+        }
+      end
+
+      def build_discord_payload
+        cause = primary_cause
+        fields = [
+          { 'name' => 'Stack', 'value' => @stack_name, 'inline' => true },
+          { 'name' => 'Stage / Region', 'value' => "#{@stage || '-'} / #{@region || '-'}", 'inline' => true }
+        ]
+        if cause
+          fields << { 'name' => 'Root Cause Resource',
+                      'value' => "#{cause.logical_resource_id} (#{cause.resource_type})", 'inline' => false }
+          fields << { 'name' => 'Error Code', 'value' => "#{cause.code} (#{cause.category})", 'inline' => true }
+          fields << { 'name' => 'Error Message', 'value' => cause.error_message[0, 1000], 'inline' => false }
+          fields << { 'name' => 'Suggested Action', 'value' => cause.suggested_action[0, 1000], 'inline' => false }
+        end
+
+        {
+          'content' => "Veltrunode Rollback Alert: #{@stack_name}",
+          'embeds' => [
+            {
+              'title' => "Deployment Rolled Back: #{@stack_name}",
+              'description' => summary[0, 2000],
+              'color' => 15_158_332,
+              'fields' => fields,
+              'timestamp' => @occurred_at.iso8601
+            }
+          ]
+        }
+      end
+
+      def build_sns_payload
+        raw_subject = "[Veltrunode Rollback] #{@stack_name}"
+        raw_subject = "#{raw_subject} (#{primary_cause.code})" if primary_cause
+        subject = raw_subject.length > 100 ? "#{raw_subject[0, 97]}..." : raw_subject
+
+        attrs = {
+          'event' => { data_type: 'String', string_value: EVENT_NAME },
+          'stack_name' => { data_type: 'String', string_value: @stack_name },
+          'trigger' => { data_type: 'String', string_value: @trigger }
+        }
+        attrs['stage'] = { data_type: 'String', string_value: @stage } if @stage
+        if primary_cause
+          attrs['error_code'] = { data_type: 'String', string_value: primary_cause.code }
+          attrs['category'] = { data_type: 'String', string_value: primary_cause.category }
+        end
+
+        {
+          'subject' => subject,
+          'message' => JSON.generate(build_generic_payload),
+          'message_attributes' => attrs
+        }
+      end
+    end
+
     # CloudFormation スタック更新失敗時のロールバック原因診断と対処方法提示を行うクラス
     class RollbackDiagnoser
       CATEGORY_IAM = 'iam_permission_denied'
@@ -73,6 +317,17 @@ module Veltrunode
         def diagnose(stack_name:, events: [], client: nil)
           new(stack_name: stack_name, events: events, client: client).diagnose
         end
+
+        # ロールバック原因を分析し、通知・コールバック向けの構造化 RollbackReport を生成します
+        def analyze(stack_name:, events: [], client: nil, application: nil, change_set_name: nil,
+                    trigger: 'cloudformation_rollback', logs_excerpt: nil)
+          new(stack_name: stack_name, events: events, client: client).analyze(
+            application: application,
+            change_set_name: change_set_name,
+            trigger: trigger,
+            logs_excerpt: logs_excerpt
+          )
+        end
       end
 
       attr_reader :stack_name, :events, :client
@@ -95,6 +350,44 @@ module Veltrunode
         root_cause_events.map do |event|
           build_diagnostic_for_event(event)
         end
+      end
+
+      # 根本原因リソース・エラーメッセージ・診断情報を含む構造化 RollbackReport を返します
+      #
+      # @return [RollbackReport]
+      def analyze(application: nil, change_set_name: nil, trigger: 'cloudformation_rollback', logs_excerpt: nil)
+        all_events = resolve_events
+        root_cause_events = find_root_cause_events(all_events)
+
+        diagnostics = if root_cause_events.empty?
+                        [build_fallback_diagnostic]
+                      else
+                        root_cause_events.map { |ev| build_diagnostic_for_event(ev) }
+                      end
+
+        root_causes = if root_cause_events.empty?
+                        [build_fallback_root_cause]
+                      else
+                        root_cause_events.map { |ev| build_root_cause_for_event(ev) }
+                      end
+
+        relevant_events = sort_events_chronologically(all_events).select do |ev|
+          st = get_val(ev, :resource_status).to_s.upcase
+          st.include?('FAILED') || st.include?('ROLLBACK')
+        end
+
+        RollbackReport.new(
+          stack_name: @stack_name,
+          application_name: application.respond_to?(:name) ? application.name : nil,
+          stage: application.respond_to?(:stage) ? application.stage : nil,
+          region: application.respond_to?(:region) ? application.region : nil,
+          change_set_name: change_set_name,
+          trigger: trigger,
+          root_causes: root_causes,
+          diagnostics: diagnostics,
+          events: relevant_events,
+          logs_excerpt: logs_excerpt
+        )
       end
 
       private
@@ -256,6 +549,40 @@ module Veltrunode
             'category' => CATEGORY_GENERAL
           },
           aws_resource_id: @stack_name
+        )
+      end
+
+      def build_root_cause_for_event(event)
+        logical_id = get_val(event, :logical_resource_id).to_s
+        physical_id = get_val(event, :physical_resource_id)&.to_s
+        res_type = get_val(event, :resource_type).to_s
+        status = get_val(event, :resource_status).to_s
+        reason = get_val(event, :resource_status_reason).to_s
+        timestamp = get_val(event, :timestamp)
+        code, category, suggested_action = analyze_failure(reason)
+
+        RollbackRootCause.new(
+          logical_resource_id: logical_id,
+          physical_resource_id: physical_id,
+          resource_type: res_type,
+          resource_status: status,
+          error_message: reason.empty? ? "Failed with status '#{status}'" : reason,
+          code: code,
+          category: category,
+          suggested_action: suggested_action,
+          timestamp: timestamp
+        )
+      end
+
+      def build_fallback_root_cause
+        RollbackRootCause.new(
+          logical_resource_id: @stack_name,
+          resource_type: 'AWS::CloudFormation::Stack',
+          resource_status: 'ROLLBACK_COMPLETE',
+          error_message: "Stack '#{@stack_name}' update failed and rolled back.",
+          code: CODE_GENERAL,
+          category: CATEGORY_GENERAL,
+          suggested_action: 'Check the CloudFormation events in AWS Console or CLI for detailed failure reasons.'
         )
       end
 

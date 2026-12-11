@@ -11,6 +11,7 @@ require_relative 'http_api_builder'
 require_relative 'rest_api_builder'
 require_relative 'blue_green_builder'
 require_relative 'hooks_builder'
+require_relative 'rollback_notification_builder'
 require_relative '../model/application'
 require_relative '../model/stage_policy'
 
@@ -40,6 +41,7 @@ module Veltrunode
         @blue_green_builder = nil
         @hooks_builders = []
         @stack_builders = []
+        @rollback_notification_builders = []
       end
 
       def cache(config = nil, remote: nil, max_size_mb: nil, prune_after_days: nil, **kwargs, &)
@@ -403,6 +405,39 @@ module Veltrunode
         @hooks_builders << builder
       end
 
+      def on_rollback(arg = nil, **kwargs, &block)
+        if arg == false
+          @rollback_notification_builders = []
+          return
+        end
+
+        opts = kwargs.dup
+        opts.merge!(arg) if arg.is_a?(Hash)
+
+        builder = RollbackNotificationBuilder.new(**opts)
+        if block_given?
+          if block.arity.zero? && arg.nil? && kwargs.empty?
+            builder.instance_eval(&block)
+          else
+            cb_name = arg.is_a?(Symbol) || arg.is_a?(String) ? arg : opts[:name]
+            builder.notify(cb_name, stages: opts[:stages] || opts[:only], except: opts[:except], &block)
+          end
+        elsif arg.is_a?(String)
+          if arg.start_with?('http://', 'https://')
+            builder.webhook(arg, format: opts[:format], headers: opts[:headers] || {}, timeout: opts[:timeout])
+          elsif arg.start_with?('arn:aws:sns:')
+            builder.sns(arg, subject: opts[:subject], timeout: opts[:timeout])
+          else
+            builder.command(arg, timeout: opts[:timeout])
+          end
+        end
+
+        @rollback_notification_builders << builder
+        builder
+      end
+      alias rollback_notification on_rollback
+      alias rollback_alert on_rollback
+
       def stack(name, depends_on: nil, stack_name: nil, description: nil, &)
         builder = StackBuilder.new(
           name,
@@ -478,7 +513,8 @@ module Veltrunode
           rest_apis: rest_apis,
           blue_green: @blue_green_builder&.build(default_base_stage: @stage),
           hooks: build_deploy_hooks,
-          stacks: stacks
+          stacks: stacks,
+          rollback_notification: build_rollback_notification
         )
       end
 
@@ -488,6 +524,13 @@ module Veltrunode
         return nil if @hooks_builders.empty?
 
         merged = @hooks_builders.map(&:build).reduce { |acc, item| acc.merge(item) }
+        merged&.any? ? merged : nil
+      end
+
+      def build_rollback_notification
+        return nil if @rollback_notification_builders.empty?
+
+        merged = @rollback_notification_builders.map(&:build).reduce { |acc, item| acc.merge(item) }
         merged&.any? ? merged : nil
       end
 

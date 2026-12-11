@@ -28,7 +28,8 @@ module Veltrunode
                   :stack_name,
                   :stacks,
                   :stack_exports,
-                  :parent_stacks_map
+                  :parent_stacks_map,
+                  :rollback_notification
 
       def initialize(
         positional_name = nil,
@@ -58,7 +59,8 @@ module Veltrunode
         hooks: nil,
         stacks: [],
         stack_exports: [],
-        parent_stacks_map: {}
+        parent_stacks_map: {},
+        rollback_notification: nil
       )
         app_name = positional_name || name
         validate!(name: app_name, region: region, stage: stage)
@@ -96,9 +98,15 @@ module Veltrunode
         @stacks = normalize_collection_with_lookup(stacks, :name).freeze
         @stack_exports = Array(stack_exports).dup.freeze
         @parent_stacks_map = (parent_stacks_map || {}).dup.freeze
+        @rollback_notification = rollback_notification
 
         freeze
       end
+
+      def rollback_notification?
+        !@rollback_notification.nil? && @rollback_notification.any?
+      end
+      alias on_rollback rollback_notification
 
       def multi_stack?
         !@stacks.empty?
@@ -145,7 +153,8 @@ module Veltrunode
           hooks: @hooks,
           stacks: @stacks,
           stack_exports: @stack_exports,
-          parent_stacks_map: @parent_stacks_map
+          parent_stacks_map: @parent_stacks_map,
+          rollback_notification: @rollback_notification
         )
       end
 

@@ -130,7 +130,7 @@ module Veltrunode
     class MultiStackOrchestrator
       class << self
         def execute(application, source_dir: nil, options: {}, on_progress: nil, on_plan: nil,
-                    prompter: nil, on_hook: nil, on_stack: nil)
+                    prompter: nil, on_hook: nil, on_stack: nil, on_rollback: nil)
           new(
             application,
             source_dir: source_dir,
@@ -139,15 +139,17 @@ module Veltrunode
             on_plan: on_plan,
             prompter: prompter,
             on_hook: on_hook,
-            on_stack: on_stack
+            on_stack: on_stack,
+            on_rollback: on_rollback
           ).execute
         end
       end
 
-      attr_reader :application, :source_dir, :options, :on_progress, :on_plan, :prompter, :on_hook, :on_stack
+      attr_reader :application, :source_dir, :options, :on_progress, :on_plan,
+                  :prompter, :on_hook, :on_stack, :on_rollback
 
       def initialize(application, source_dir: nil, options: {}, on_progress: nil, on_plan: nil,
-                     prompter: nil, on_hook: nil, on_stack: nil)
+                     prompter: nil, on_hook: nil, on_stack: nil, on_rollback: nil)
         @application = application
         @source_dir = source_dir ? File.expand_path(source_dir.to_s) : Dir.pwd
         @options = options || {}
@@ -156,6 +158,7 @@ module Veltrunode
         @prompter = prompter
         @on_hook = on_hook
         @on_stack = on_stack
+        @on_rollback = on_rollback
       end
 
       def execute
@@ -230,7 +233,8 @@ module Veltrunode
           on_progress: @on_progress,
           on_plan: @on_plan,
           prompter: @prompter,
-          on_hook: @on_hook
+          on_hook: @on_hook,
+          on_rollback: @on_rollback
         )
       end
     end
