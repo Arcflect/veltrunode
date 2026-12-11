@@ -30,7 +30,108 @@
 - **VLT-CFN-ROLLBACK-LIMIT**: リソース制限またはクォータ超過によるロールバック (rollback caused by resource limit or quota exceeded)
 - **VLT-CFN-ROLLBACK-EXISTS**: リソース重複・競合によるロールバック (rollback caused by resource already exists / conflict)
 - **VLT-CFN-ROLLBACK-CONFIG**: 無効な設定・パラメータによるロールバック (rollback caused by invalid resource configuration)
+- **VLT-CFN-ROLLBACK-NOTIFY-FAILED**: ロールバック通知の配信失敗警告 (failed to deliver rollback notification via Webhook / SNS / command / callback)
 
 ## 診断情報の構造
 
 出力される各診断情報には、エラーコード、重要度（Severity）、概要、エビデンス（検証データ）、影響を受ける定義ファイルのパス、推奨されるアクション、および任意の AWS リソース識別子（ARNなど）が含まれます。エラーメッセージのテキスト表現は本プロジェクト独自のものであり、他のいかなるフレームワークの表現や言い回しも模倣してはなりません。
+
+## ロールバック自動診断と通知 (Rollback Diagnosis & Alerting)
+
+デプロイ中に CloudFormation スタックのロールバックまたは `post_deploy` フック失敗による自動ロールバックが発生した場合、Veltrunode は失敗イベントから根本原因を自動抽出し、構造化された診断レポート（`Veltrunode::AWS::RollbackReport`）を生成して外部チャネルへ通知できます。
+
+### 1. 根本原因の自動抽出
+
+`Veltrunode::AWS::RollbackDiagnoser.analyze` は、CloudFormation の失敗イベント群からカスケード的なキャンセルメッセージ（`Resource creation cancelled` 等）を除外し、最初に失敗した根本原因リソース（`RollbackRootCause`）を抽出して以下のカテゴリへ自動分類します。
+
+| エラーコード | カテゴリ | 主な原因例 |
+|---|---|---|
+| `VLT-CFN-ROLLBACK-IAM` | `iam_permission_denied` | `AccessDenied`, `is not authorized to perform` 等の IAM 権限不足 |
+| `VLT-CFN-ROLLBACK-LIMIT` | `resource_limit_exceeded` | `LimitExceeded`, `QuotaExceeded`, `Rate exceeded` 等のサービスクォータ超過 |
+| `VLT-CFN-ROLLBACK-EXISTS` | `resource_conflict` | `AlreadyExists`, 同名リソースの衝突 |
+| `VLT-CFN-ROLLBACK-CONFIG` | `invalid_configuration` | 無効なパラメータ・プロパティ・メモリ/タイムアウト設定不備 |
+| `VLT-CFN-ROLLBACK` | `general_failure` | 上記以外の一般的なロールバックおよび `post_deploy` フック失敗によるロールバック |
+
+### 2. 通知用 JSON ペイロード
+
+`RollbackReport#to_notification_payload(format:)` および `RollbackReport#to_notification_json(format:)` は、通知先に応じて 4 つのフォーマット（`:generic`, `:slack`, `:discord`, `:sns`）を生成します。
+
+#### `:generic`（標準 Webhook JSON ペイロード）
+
+```json
+{
+  "schema_version": "1.0",
+  "event": "veltrunode.deploy.rollback",
+  "severity": "error",
+  "occurred_at": "2026-12-11T14:30:00Z",
+  "application": "billing-api",
+  "stage": "prod",
+  "region": "ap-northeast-1",
+  "stack_name": "billing-api-prod",
+  "trigger": "UPDATE_ROLLBACK_COMPLETE",
+  "summary": "Stack 'billing-api-prod' rolled back: Resource 'ApiFunction' (AWS::Lambda::Function) failed: User is not authorized to perform: iam:PassRole",
+  "root_cause": {
+    "logical_resource_id": "ApiFunction",
+    "resource_type": "AWS::Lambda::Function",
+    "resource_status": "UPDATE_FAILED",
+    "error_message": "User is not authorized to perform: iam:PassRole",
+    "code": "VLT-CFN-ROLLBACK-IAM",
+    "category": "iam_permission_denied",
+    "suggested_action": "..."
+  },
+  "root_causes": [ ... ],
+  "diagnostics": [ ... ],
+  "recent_events": [ ... ]
+}
+```
+
+- `:slack`: Slack Incoming Webhook（`text` + `attachments` フィールド構造）形式を自動生成します。URL に `hooks.slack.com` が含まれる場合は自動的に選択されます。
+- `:discord`: Discord Webhook（`content` + `embeds`）形式を自動生成します。URL に `discord.com/api/webhooks` 等が含まれる場合は自動的に選択されます。
+- `:sns`: Amazon SNS `publish` API 互換の `subject`（最大 100 文字）・`message`（`:generic` JSON 文字列）・`message_attributes`（`event`, `stack_name`, `trigger`, `stage`, `error_code`, `category`）を生成します。
+
+### 3. `on_rollback` コールバックと通知チャネル設定
+
+#### Veltrunodefile DSL での定義
+
+```ruby
+Veltrunode.application('billing-api') do
+  aws region: 'ap-northeast-1'
+  stage :prod
+
+  on_rollback do
+    slack 'https://hooks.slack.com/services/T000/B000/XXX', stages: [:prod]
+    webhook 'https://ops.example.com/webhooks/veltrunode',
+            headers: { 'X-Alert-Token' => env('ALERT_TOKEN') }
+    sns 'arn:aws:sns:ap-northeast-1:123456789012:deploy-alerts',
+        subject: '[PROD] Veltrunode Rollback Alert'
+    command './scripts/notify_incident.sh'
+    notify do |report, _payload|
+      warn "Rollback detected on #{report.stack_name}: #{report.primary_cause&.error_message}"
+    end
+  end
+end
+```
+
+#### CLI オプションでの一時指定
+
+```bash
+veltrunode deploy \
+  --stage prod \
+  --rollback-webhook https://hooks.slack.com/services/T000/B000/XXX \
+  --rollback-sns arn:aws:sns:ap-northeast-1:123456789012:deploy-alerts
+```
+
+`--format json` 指定時には、エラーレスポンスの `data.rollback_report` および `data.rollback_notifications` に診断レポートと配信結果が含まれます。
+
+#### Ruby API からの `on_rollback` コールバック指定
+
+```ruby
+Veltrunode::Deploy::Pipeline.execute(
+  application,
+  on_rollback: ->(report, payload) { MyIncidentTracker.report(report, payload) }
+)
+```
+
+### 4. 通知配信失敗時の挙動
+
+Webhook のタイムアウトや SNS の権限エラー等により通知配信が失敗しても、元のロールバックエラーや診断情報は隠蔽されません。失敗したターゲットごとに警告診断 `VLT-CFN-ROLLBACK-NOTIFY-FAILED` を追加し、残りの通知ターゲットの配信を継続します。

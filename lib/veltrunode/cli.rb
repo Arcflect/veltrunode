@@ -348,6 +348,30 @@ module Veltrunode
           @argv.delete('--no-rollback')
         end
 
+        # --rollback-webhook オプションの抽出 (Rollback Alerting)
+        if (idx = @argv.index('--rollback-webhook'))
+          if (val = @argv[idx + 1])
+            @options[:rollback_webhook] = val
+            @argv.delete_at(idx + 1)
+          end
+          @argv.delete_at(idx)
+        elsif (idx = @argv.find_index { |arg| arg.start_with?('--rollback-webhook=') })
+          @options[:rollback_webhook] = @argv[idx].split('=', 2)[1]
+          @argv.delete_at(idx)
+        end
+
+        # --rollback-sns オプションの抽出 (Rollback Alerting)
+        if (idx = @argv.index('--rollback-sns'))
+          if (val = @argv[idx + 1])
+            @options[:rollback_sns] = val
+            @argv.delete_at(idx + 1)
+          end
+          @argv.delete_at(idx)
+        elsif (idx = @argv.find_index { |arg| arg.start_with?('--rollback-sns=') })
+          @options[:rollback_sns] = @argv[idx].split('=', 2)[1]
+          @argv.delete_at(idx)
+        end
+
         # --stack オプションの抽出 (Multi-Stack)
         if (idx = @argv.index('--stack'))
           if (val = @argv[idx + 1])
@@ -815,6 +839,7 @@ module Veltrunode
             err_data['blue_green'] = result.blue_green_summary if result.respond_to?(:blue_green_summary)
             err_data['multi_stack'] = result.multi_stack_summary if result.respond_to?(:multi_stack_summary)
             attach_hook_json_data(err_data, result)
+            attach_rollback_json_data(err_data, result)
             output_json_error(
               result.message,
               result.exit_code,
@@ -832,6 +857,7 @@ module Veltrunode
             output_blue_green_summary(result) if result.respond_to?(:blue_green_summary)
             output_multi_stack_summary(result) if result.respond_to?(:multi_stack_summary)
             output_deploy_hooks_summary(result)
+            output_rollback_summary(result)
             # rubocop:disable-next Style/StderrPuts
             $stderr.puts result.message
           end
@@ -859,6 +885,44 @@ module Veltrunode
 
         data['rollback_performed'] = true
         data['rollback_details'] = result.rollback_details if result.rollback_details
+      end
+
+      def attach_rollback_json_data(data, result)
+        if result.respond_to?(:rollback_report) && result.rollback_report
+          data['rollback_report'] = result.rollback_report.to_h
+        end
+        return unless result.respond_to?(:rollback_notifications)
+
+        notifications = Array(result.rollback_notifications)
+        data['rollback_notifications'] = notifications.map(&:to_h) unless notifications.empty?
+      end
+
+      def output_rollback_summary(result)
+        report = result.respond_to?(:rollback_report) ? result.rollback_report : nil
+        notifications = result.respond_to?(:rollback_notifications) ? Array(result.rollback_notifications) : []
+        return if report.nil? && notifications.empty?
+
+        if report
+          $stdout.puts 'Rollback Diagnosis Summary:'
+          $stdout.puts "  Stack:      #{report.stack_name} (trigger: #{report.trigger})"
+          cause = report.primary_cause
+          if cause
+            $stdout.puts "  Root Cause: #{cause.logical_resource_id} [#{cause.resource_type}] (#{cause.code})"
+            $stdout.puts "  Reason:     #{cause.error_message}"
+            if cause.suggested_action && !cause.suggested_action.empty?
+              $stdout.puts "  Action:     #{cause.suggested_action}"
+            end
+          end
+        end
+
+        return if notifications.empty?
+
+        $stdout.puts 'Rollback Notifications:'
+        notifications.each do |notification|
+          mark = notification.success? ? '[OK]' : '[FAIL]'
+          $stdout.puts "  #{mark} [#{notification.target_type}] #{notification.target_name} " \
+                       "(#{notification.duration_ms}ms): #{notification.message}"
+        end
       end
 
       def output_deploy_hooks_summary(result)
@@ -2260,6 +2324,8 @@ module Veltrunode
             --no-prune               Retain previous environment after Blue/Green traffic switch
             --skip-hooks             Skip pre_deploy / post_deploy / on_failure lifecycle hooks
             --no-rollback            Disable automatic stack rollback when a post_deploy hook fails
+            --rollback-webhook <url> Webhook URL to notify on deployment rollback
+            --rollback-sns <arn>     Amazon SNS Topic ARN to notify on deployment rollback
             --stack <name>           Target a specific stack in multi-stack applications
             --fail-on-drift          Exit with code 1 when drift is detected (for CI)
             --no-color               Disable ANSI colored output for diff
