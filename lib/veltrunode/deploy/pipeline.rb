@@ -8,13 +8,15 @@ require_relative '../aws/change_set_manager'
 require_relative '../aws/s3_uploader'
 require_relative '../aws/ecr_pusher'
 require_relative '../aws/rollback_diagnoser'
+require_relative '../aws/rollback_notifier'
 require_relative '../compiler/logical_id'
 require_relative 'hook_runner'
 
 module Veltrunode
   module Deploy
     class DeployError < Veltrunode::Error
-      attr_reader :exit_code, :diagnostics, :failed_step, :rollback_performed, :rollback_details
+      attr_reader :exit_code, :diagnostics, :failed_step, :rollback_performed,
+                  :rollback_details, :rollback_report
 
       def initialize(
         message,
@@ -22,7 +24,8 @@ module Veltrunode
         diagnostics: [],
         failed_step: nil,
         rollback_performed: false,
-        rollback_details: nil
+        rollback_details: nil,
+        rollback_report: nil
       )
         super(message)
         @exit_code = exit_code
@@ -30,13 +33,15 @@ module Veltrunode
         @failed_step = failed_step
         @rollback_performed = rollback_performed ? true : false
         @rollback_details = rollback_details
+        @rollback_report = rollback_report
       end
     end
 
     class DeployResult
       attr_reader :status, :exit_code, :message, :stack_name, :change_set_name,
                   :summary, :changes, :events, :diagnostics, :no_changes,
-                  :outputs, :dashboard_url, :hook_results, :rollback_performed, :rollback_details
+                  :outputs, :dashboard_url, :hook_results, :rollback_performed,
+                  :rollback_details, :rollback_report, :rollback_notifications
 
       def initialize(
         status:,
@@ -53,7 +58,9 @@ module Veltrunode
         dashboard_url: nil,
         hook_results: [],
         rollback_performed: false,
-        rollback_details: nil
+        rollback_details: nil,
+        rollback_report: nil,
+        rollback_notifications: []
       )
         @status = status
         @exit_code = exit_code
@@ -70,6 +77,8 @@ module Veltrunode
         @hook_results = Array(hook_results).freeze
         @rollback_performed = rollback_performed ? true : false
         @rollback_details = rollback_details&.dup&.freeze
+        @rollback_report = rollback_report
+        @rollback_notifications = Array(rollback_notifications).freeze
         freeze
       end
 
@@ -105,6 +114,12 @@ module Veltrunode
           data['rollback_performed'] = true
           data['rollback_details'] = @rollback_details if @rollback_details
         end
+        data['rollback_report'] = @rollback_report.to_h if @rollback_report.respond_to?(:to_h)
+        unless @rollback_notifications.empty?
+          data['rollback_notifications'] = @rollback_notifications.map do |n|
+            n.respond_to?(:to_h) ? n.to_h : n
+          end
+        end
         data.compact
       end
     end
@@ -123,7 +138,7 @@ module Veltrunode
 
       class << self
         def execute(application, source_dir: nil, options: {}, on_progress: nil, on_plan: nil,
-                    prompter: nil, on_hook: nil)
+                    prompter: nil, on_hook: nil, on_rollback: nil)
           new(
             application,
             source_dir: source_dir,
@@ -131,15 +146,16 @@ module Veltrunode
             on_progress: on_progress,
             on_plan: on_plan,
             prompter: prompter,
-            on_hook: on_hook
+            on_hook: on_hook,
+            on_rollback: on_rollback
           ).execute
         end
       end
 
-      attr_reader :application, :source_dir, :options, :on_progress, :on_plan, :prompter, :on_hook
+      attr_reader :application, :source_dir, :options, :on_progress, :on_plan, :prompter, :on_hook, :on_rollback
 
       def initialize(application, source_dir: nil, options: {}, on_progress: nil, on_plan: nil,
-                     prompter: nil, on_hook: nil)
+                     prompter: nil, on_hook: nil, on_rollback: nil)
         @application = application
         @source_dir = source_dir ? File.expand_path(source_dir.to_s) : Dir.pwd
         @options = options || {}
@@ -147,6 +163,7 @@ module Veltrunode
         @on_plan = on_plan
         @prompter = prompter
         @on_hook = on_hook
+        @on_rollback = on_rollback
       end
 
       def execute
@@ -158,7 +175,8 @@ module Veltrunode
             on_progress: on_progress,
             on_plan: on_plan,
             prompter: prompter,
-            on_hook: on_hook
+            on_hook: on_hook,
+            on_rollback: on_rollback
           )
         end
 
@@ -270,6 +288,9 @@ module Veltrunode
         failed_step = e.failed_step || current_step
         rollback_performed = e.rollback_performed
         rollback_details = e.rollback_details
+        rollback_report = e.rollback_report
+
+        notify_results, notify_diags = step_notify_rollback(rollback_report)
 
         on_fail_diags = step_run_on_failure_hooks(
           error: e,
@@ -281,7 +302,8 @@ module Veltrunode
           hook_results: hook_results
         )
 
-        all_diags = (Array(guard_diags) + Array(hook_diagnostics) + Array(e.diagnostics) + Array(on_fail_diags)).uniq
+        all_diags = (Array(guard_diags) + Array(hook_diagnostics) + Array(e.diagnostics) +
+                     Array(notify_diags) + Array(on_fail_diags)).uniq
         DeployResult.new(
           status: :error,
           exit_code: e.exit_code,
@@ -291,7 +313,9 @@ module Veltrunode
           diagnostics: all_diags,
           hook_results: hook_results,
           rollback_performed: rollback_performed,
-          rollback_details: rollback_details
+          rollback_details: rollback_details,
+          rollback_report: rollback_report,
+          rollback_notifications: notify_results
         )
       end
 
@@ -427,6 +451,11 @@ module Veltrunode
           )
         end
 
+        rb_report = if rollback_performed
+                      build_hook_rollback_report(cs_result, outcome.failed_hook, outcome.failed_result,
+                                                 outcome.diagnostics)
+                    end
+
         rb_suffix = rollback_performed ? " Stack '#{cs_result.stack_name}' was rolled back." : ''
         raise DeployError.new(
           "Deployment failed: post_deploy hook '#{outcome.failed_hook.name}' failed: " \
@@ -435,8 +464,55 @@ module Veltrunode
           diagnostics: outcome.diagnostics,
           failed_step: :post_deploy,
           rollback_performed: rollback_performed,
-          rollback_details: rollback_details
+          rollback_details: rollback_details,
+          rollback_report: rb_report
         )
+      end
+
+      def build_hook_rollback_report(cs_result, failed_hook, failed_result, hook_diags)
+        cause = Veltrunode::AWS::RollbackRootCause.new(
+          logical_resource_id: failed_hook.name,
+          resource_type: 'Veltrunode::DeployHook',
+          resource_status: 'HOOK_FAILED',
+          error_message: failed_result.message,
+          code: 'VLT-CFN-HOOK-FAILED',
+          category: 'post_deploy_hook_failure',
+          suggested_action: "Inspect the post_deploy hook '#{failed_hook.name}' logs and fix the root cause."
+        )
+        Veltrunode::AWS::RollbackReport.new(
+          stack_name: cs_result.stack_name,
+          application_name: application.name,
+          stage: application.stage,
+          region: application.region,
+          change_set_name: cs_result.change_set_name,
+          trigger: 'post_deploy_hook_rollback',
+          root_causes: [cause],
+          diagnostics: hook_diags,
+          logs_excerpt: failed_result.stderr
+        )
+      end
+
+      def step_notify_rollback(rollback_report)
+        return [[], []] unless rollback_report
+
+        notification = application.respond_to?(:rollback_notification) ? application.rollback_notification : nil
+        outcome = Veltrunode::AWS::RollbackNotifier.notify(
+          report: rollback_report,
+          notification: notification,
+          on_rollback: on_rollback,
+          stage: application.stage,
+          source_dir: source_dir,
+          options: options
+        )
+        [outcome.results, outcome.diagnostics]
+      rescue StandardError => e
+        diag = Diagnostics::Diagnostic.new(
+          code: 'VLT-CFN-ROLLBACK-NOTIFY-FAILED',
+          severity: :warning,
+          summary: "Rollback notification dispatch failed unexpectedly: #{e.message}",
+          suggested_action: 'Check the on_rollback notification configuration.'
+        )
+        [[], [diag]]
       end
 
       def should_rollback_on_post_deploy_failure?(failed_hook)
@@ -650,15 +726,20 @@ module Veltrunode
                          nil
                        end
                      end
-        diagnostics = Veltrunode::AWS::RollbackDiagnoser.diagnose(
+        report = Veltrunode::AWS::RollbackDiagnoser.analyze(
           stack_name: cs_result.stack_name,
           events: events,
-          client: cfn_client
+          client: cfn_client,
+          application: application,
+          change_set_name: cs_result.change_set_name
         )
         raise DeployError.new(
           "Stack update failed: #{e.message}",
           exit_code: EXIT_DEPLOY_FAILED,
-          diagnostics: diagnostics
+          diagnostics: report.diagnostics,
+          failed_step: :wait_stack,
+          rollback_performed: true,
+          rollback_report: report
         )
       rescue StandardError => e
         raise DeployError.new("Stack update failed: #{e.message}", exit_code: EXIT_DEPLOY_FAILED)
