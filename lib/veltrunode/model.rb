@@ -36,6 +36,7 @@ require_relative 'model/blue_green'
 require_relative 'model/deploy_hooks'
 require_relative 'model/cross_stack_ref'
 require_relative 'model/stack'
+require_relative 'model/rollback_notification'
 
 module Veltrunode
   module Model
@@ -69,4 +70,5 @@ module Veltrunode
   CrossStackRef = Model::CrossStackRef
   StackExport = Model::StackExport
   Stack = Model::Stack
+  RollbackNotification = Model::RollbackNotification
 end

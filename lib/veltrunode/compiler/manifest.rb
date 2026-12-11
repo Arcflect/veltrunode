@@ -86,6 +86,10 @@ module Veltrunode
 
         data['hooks'] = @application.hooks.to_h if @application.respond_to?(:hooks?) && @application.hooks?
 
+        if @application.respond_to?(:rollback_notification?) && @application.rollback_notification?
+          data['rollback_notification'] = @application.rollback_notification.to_h
+        end
+
         if @application.respond_to?(:multi_stack?) && @application.multi_stack?
           graph = Graph::StackGraph.build(@application, validate: false)
           deploy_order = graph.deploy_order
