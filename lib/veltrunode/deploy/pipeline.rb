@@ -598,7 +598,9 @@ module Veltrunode
       end
 
       def step_validate!
-        diagnostics = Veltrunode::Validation::Engine.run(application, source_dir: source_dir)
+        val_opts = { source_dir: source_dir }
+        val_opts[:guardrails_path] = options[:guardrails] if options[:guardrails]
+        diagnostics = Veltrunode::Validation::Engine.run(application, **val_opts)
         errors = diagnostics.select { |d| d.severity == :error }
         return if errors.empty?
 
@@ -615,6 +617,7 @@ module Veltrunode
         no_cache = options[:no_cache] || false
         build_opts = { source_dir: source_dir, no_cache: no_cache }
         build_opts[:no_docker] = true if options[:no_docker]
+        build_opts[:guardrails_path] = options[:guardrails] if options[:guardrails]
         Veltrunode::Build::Pipeline.execute(application, **build_opts)
       rescue Veltrunode::ValidationError => e
         is_policy_violation = Array(e.diagnostics).any? do |d|

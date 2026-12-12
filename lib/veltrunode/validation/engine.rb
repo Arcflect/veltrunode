@@ -7,6 +7,7 @@ require_relative '../graph/resource_graph'
 require_relative '../graph/stack_graph'
 require_relative '../build/secret_scanner'
 require_relative '../iam/policy_inferrer'
+require_relative '../iam/guardrail_evaluator'
 require_relative '../model/capability_expander'
 require_relative '../model/policy_pack'
 
@@ -17,17 +18,18 @@ module Veltrunode
 
       NAME_PATTERN = /\A[a-zA-Z0-9_-]+\z/
 
-      def self.run(application, source_dir: nil)
-        new(application, source_dir: source_dir).run
+      def self.run(application, source_dir: nil, guardrails_path: nil)
+        new(application, source_dir: source_dir, guardrails_path: guardrails_path).run
       end
 
-      def self.run!(application, source_dir: nil)
-        new(application, source_dir: source_dir).run!
+      def self.run!(application, source_dir: nil, guardrails_path: nil)
+        new(application, source_dir: source_dir, guardrails_path: guardrails_path).run!
       end
 
-      def initialize(application, source_dir: nil)
+      def initialize(application, source_dir: nil, guardrails_path: nil)
         @application = application
         @source_dir = source_dir ? File.expand_path(source_dir.to_s) : nil
+        @guardrails_path = guardrails_path
       end
 
       def run
@@ -39,6 +41,7 @@ module Veltrunode
         diagnostics.concat(validate_model_invariants)
         diagnostics.concat(validate_iam_capabilities)
         diagnostics.concat(validate_stage_policies)
+        diagnostics.concat(validate_organization_guardrails)
         if @source_dir
           diagnostics.concat(validate_packaging_preconditions)
           diagnostics.concat(validate_iam_least_privilege)
@@ -113,7 +116,7 @@ module Veltrunode
 
           Array(application.stacks).each do |stack|
             stack_app = stack.to_application(application)
-            diagnostics.concat(self.class.run(stack_app, source_dir: source_dir))
+            diagnostics.concat(self.class.run(stack_app, source_dir: source_dir, guardrails_path: @guardrails_path))
           end
         end
 
@@ -618,6 +621,15 @@ module Veltrunode
           application,
           source_dir: source_dir,
           respect_auto_infer: true
+        )
+        report.diagnostics
+      end
+
+      def validate_organization_guardrails
+        report = IAM::GuardrailEvaluator.evaluate_application(
+          application,
+          source_dir: source_dir,
+          guardrails_path: @guardrails_path
         )
         report.diagnostics
       end

@@ -14,6 +14,7 @@ require_relative 'hooks_builder'
 require_relative 'rollback_notification_builder'
 require_relative '../model/application'
 require_relative '../model/stage_policy'
+require_relative '../iam/guardrail_policy'
 
 module Veltrunode
   module DSL
@@ -42,6 +43,7 @@ module Veltrunode
         @hooks_builders = []
         @stack_builders = []
         @rollback_notification_builders = []
+        @guardrails = []
       end
 
       def cache(config = nil, remote: nil, max_size_mb: nil, prune_after_days: nil, **kwargs, &)
@@ -296,6 +298,28 @@ module Veltrunode
         stage_policy(target_stage, pack: name, **, &)
       end
 
+      def tags(hash = {})
+        @tags.merge!(hash) if hash.is_a?(Hash)
+      end
+
+      def guardrails(path_or_opts = nil, **kwargs, &)
+        if block_given?
+          base = path_or_opts.is_a?(Hash) ? path_or_opts.merge(kwargs) : kwargs.dup
+          base[:name] = path_or_opts.to_s if path_or_opts.is_a?(String) || path_or_opts.is_a?(Symbol)
+          builder = GuardrailsBlockBuilder.new(base)
+          builder.instance_eval(&)
+          @guardrails << builder.build
+        elsif path_or_opts.is_a?(Hash)
+          @guardrails << IAM::GuardrailPolicy.from_hash(path_or_opts.merge(kwargs), source_path: 'Veltrunodefile')
+        elsif path_or_opts.is_a?(String) || path_or_opts.is_a?(Symbol)
+          @guardrails << path_or_opts.to_s
+        elsif !kwargs.empty?
+          @guardrails << IAM::GuardrailPolicy.from_hash(kwargs, source_path: 'Veltrunodefile')
+        end
+      end
+      alias scp_guardrails guardrails
+      alias organization_guardrails guardrails
+
       def dashboard(arg = true, name: nil, title: nil, period: nil, enabled: true, **, &) # rubocop:disable Style/OptionalBooleanParameter
         if arg == false
           @dashboard_builder = nil
@@ -521,7 +545,8 @@ module Veltrunode
           blue_green: @blue_green_builder&.build(default_base_stage: @stage),
           hooks: build_deploy_hooks,
           stacks: stacks,
-          rollback_notification: build_rollback_notification
+          rollback_notification: build_rollback_notification,
+          guardrails: @guardrails
         )
       end
 
@@ -977,6 +1002,91 @@ module Veltrunode
                                     end
       end
       alias least_privilege infer_permissions
+    end
+
+    class GuardrailsBlockBuilder < BaseBuilder
+      def initialize(initial = {})
+        super()
+        @config = {
+          name: initial[:name] || 'inline-guardrails',
+          enforcement: initial[:enforcement] || 'error',
+          allowed_regions: Array(initial[:allowed_regions]),
+          denied_regions: Array(initial[:denied_regions]),
+          required_tags: Array(initial[:required_tags]),
+          denied_resources: Array(initial[:denied_resources]),
+          denied_actions: Array(initial[:denied_actions]),
+          allowed_accounts: Array(initial[:allowed_accounts]),
+          allowed_runtimes: Array(initial[:allowed_runtimes]),
+          stages: Array(initial[:stages])
+        }
+      end
+
+      def name(val)
+        @config[:name] = val.to_s
+      end
+
+      def enforcement(val)
+        @config[:enforcement] = val.to_s
+      end
+
+      def allowed_regions(*vals)
+        @config[:allowed_regions].concat(vals.flatten.compact)
+      end
+      alias allowed_region allowed_regions
+
+      def denied_regions(*vals)
+        @config[:denied_regions].concat(vals.flatten.compact)
+      end
+      alias denied_region denied_regions
+
+      def required_tags(*vals, **kwargs)
+        @config[:required_tags].concat(vals.flatten.compact)
+        kwargs.each do |k, v|
+          @config[:required_tags] << if v.is_a?(Hash)
+                                       v.merge(key: k.to_s)
+                                     elsif v.is_a?(Array)
+                                       { key: k.to_s, allowed_values: v }
+                                     else
+                                       { key: k.to_s, pattern: v.to_s }
+                                     end
+        end
+      end
+
+      def required_tag(key, allowed_values: nil, pattern: nil, description: nil)
+        @config[:required_tags] << {
+          key: key.to_s,
+          allowed_values: allowed_values,
+          pattern: pattern,
+          description: description
+        }.compact
+      end
+
+      def denied_resources(*vals)
+        @config[:denied_resources].concat(vals.flatten.compact)
+      end
+      alias prohibited_resources denied_resources
+      alias deny_resource denied_resources
+
+      def denied_actions(*vals)
+        @config[:denied_actions].concat(vals.flatten.compact)
+      end
+      alias deny_action denied_actions
+
+      def allowed_accounts(*vals)
+        @config[:allowed_accounts].concat(vals.flatten.compact)
+      end
+
+      def allowed_runtimes(*vals)
+        @config[:allowed_runtimes].concat(vals.flatten.compact)
+      end
+
+      def stages(*vals)
+        @config[:stages].concat(vals.flatten.compact)
+      end
+
+      def build
+        IAM::GuardrailPolicy.from_hash(@config, source_path: 'Veltrunodefile')
+      end
     end
   end
 end

@@ -149,7 +149,8 @@ module Veltrunode
           hooks: @hooks || parent_app.hooks,
           stack_exports: @exports,
           parent_stacks_map: stack_map,
-          rollback_notification: parent_app.rollback_notification
+          rollback_notification: parent_app.rollback_notification,
+          guardrails: parent_app.guardrails
         )
       end
 
