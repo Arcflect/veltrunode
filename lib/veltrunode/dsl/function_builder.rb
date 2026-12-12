@@ -343,7 +343,7 @@ module Veltrunode
                      tracing_default: nil, insights_default: nil, async_invoke_default: nil, alarms_default: nil,
                      event_sources_default: nil, function_url_default: nil, mounts_default: nil, image_default: nil,
                      custom_runtime_default: nil, node_bundle_default: nil, deployment_preference_default: nil,
-                     aliases_default: nil, versioning_default: nil)
+                     aliases_default: nil, versioning_default: nil, infer_permissions_default: nil)
         super()
         @logical_name = logical_name.to_s
         @handler = nil
@@ -359,6 +359,7 @@ module Veltrunode
         @mounts = []
         @inline_mounts = []
         @iam_capabilities = []
+        @infer_permissions = infer_permissions_default
         @concurrency = nil
         @logging = nil
         @alarms = []
@@ -641,7 +642,26 @@ module Veltrunode
         permit_builder = PermitBuilder.new
         permit_builder.instance_eval(&)
         @iam_capabilities.concat(permit_builder.capabilities)
+        return if permit_builder.infer_permissions_config.nil?
+
+        @infer_permissions = permit_builder.infer_permissions_config
       end
+
+      def infer_permissions(enabled_or_opts = true, **kwargs) # rubocop:disable Style/OptionalBooleanParameter
+        @infer_permissions = if enabled_or_opts == false
+                               false
+                             elsif enabled_or_opts.is_a?(Hash)
+                               enabled_or_opts.merge(kwargs)
+                             elsif enabled_or_opts.is_a?(Symbol) || enabled_or_opts.is_a?(String)
+                               { mode: enabled_or_opts }.merge(kwargs)
+                             elsif kwargs.empty?
+                               enabled_or_opts
+                             else
+                               { enabled: enabled_or_opts }.merge(kwargs)
+                             end
+      end
+      alias least_privilege infer_permissions
+      alias auto_iam infer_permissions
 
       def vpc_reference(ref)
         @vpc_reference = ref
@@ -1040,6 +1060,7 @@ module Veltrunode
           layers: @layers,
           mounts: @mounts,
           iam_capabilities: @iam_capabilities,
+          infer_permissions: @infer_permissions,
           concurrency: @concurrency,
           logging: @logging,
           alarms: @alarms,

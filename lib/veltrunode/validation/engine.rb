@@ -6,6 +6,7 @@ require_relative '../diagnostics/diagnostic'
 require_relative '../graph/resource_graph'
 require_relative '../graph/stack_graph'
 require_relative '../build/secret_scanner'
+require_relative '../iam/policy_inferrer'
 require_relative '../model/capability_expander'
 require_relative '../model/policy_pack'
 
@@ -38,7 +39,10 @@ module Veltrunode
         diagnostics.concat(validate_model_invariants)
         diagnostics.concat(validate_iam_capabilities)
         diagnostics.concat(validate_stage_policies)
-        diagnostics.concat(validate_packaging_preconditions) if @source_dir
+        if @source_dir
+          diagnostics.concat(validate_packaging_preconditions)
+          diagnostics.concat(validate_iam_least_privilege)
+        end
 
         deduplicate_diagnostics(diagnostics)
       end
@@ -607,6 +611,15 @@ module Veltrunode
         diagnostics.concat(Build::SecretScanner.scan(source_dir: source_dir, entries: files_to_scan))
 
         diagnostics
+      end
+
+      def validate_iam_least_privilege
+        report = IAM::PolicyInferrer.infer_application(
+          application,
+          source_dir: source_dir,
+          respect_auto_infer: true
+        )
+        report.diagnostics
       end
 
       def extract_name_string(item)

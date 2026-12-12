@@ -6,6 +6,7 @@ require_relative 'compiler'
 require_relative 'generator'
 require_relative 'runner'
 require_relative 'aws'
+require_relative 'iam'
 require_relative 'deploy'
 require_relative 'destroy'
 require_relative 'cli/json_formatter'
@@ -101,6 +102,8 @@ module Veltrunode
           execute_metrics
         elsif match_command?('drift detect') || match_command?('drift')
           execute_drift_detect
+        elsif match_command?('iam infer') || match_command?('iam audit')
+          execute_iam_infer
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -388,6 +391,17 @@ module Veltrunode
         if @argv.include?('--fail-on-drift')
           @options[:fail_on_drift] = true
           @argv.delete('--fail-on-drift')
+        end
+
+        # --policy-only / --strict フラグの抽出 (IAM Least-Privilege Inference)
+        if @argv.include?('--policy-only')
+          @options[:policy_only] = true
+          @argv.delete('--policy-only')
+        end
+
+        if @argv.include?('--strict')
+          @options[:strict] = true
+          @argv.delete('--strict')
         end
 
         # --color / --no-color フラグの抽出 (Diff)
@@ -2283,6 +2297,109 @@ module Veltrunode
         $stdout.puts '=' * 80
       end
 
+      def execute_iam_infer
+        application = load_application!
+        source_dir = @options[:file] ? File.dirname(File.expand_path(@options[:file])) : Dir.pwd
+        source_dir = Dir.pwd if source_dir.empty? || source_dir == '.'
+
+        target_functions = @argv.reject { |arg| arg.start_with?('-') }
+        report = Veltrunode::IAM::PolicyInferrer.infer_application(
+          application,
+          source_dir: source_dir,
+          function_names: target_functions
+        )
+
+        if !target_functions.empty? && report.functions.empty?
+          return handle_error("Function '#{target_functions.join(', ')}' not found.", EXIT_INVALID_INPUT)
+        end
+
+        exit_code = @options[:strict] && !report.compliant? ? EXIT_POLICY_VIOLATION : EXIT_SUCCESS
+
+        if @options[:policy_only]
+          output_iam_policy_only(report)
+        elsif @options[:format] == :json
+          output_iam_infer_json(report, exit_code)
+        else
+          output_iam_infer_text(report)
+        end
+
+        exit_code
+      end
+
+      def output_iam_policy_only(report)
+        if report.functions.size == 1
+          $stdout.puts report.functions.first.to_policy_json(pretty: true)
+        else
+          policies = report.functions.to_h { |fn_res| [fn_res.function_name, fn_res.inferred_policy] }
+          $stdout.puts JSON.pretty_generate(policies)
+        end
+      end
+
+      def output_iam_infer_json(report, exit_code)
+        if exit_code == EXIT_SUCCESS
+          output_json_success(report.to_h, report.diagnostics)
+        else
+          msg = "IAM least-privilege check failed with #{report.diagnostics.size} warning(s)."
+          output_json_error(msg, exit_code, report.diagnostics, data: report.to_h)
+        end
+      end
+
+      def output_iam_infer_text(report)
+        $stdout.puts '=' * 80
+        $stdout.puts "  Veltrunode IAM Least-Privilege Inference Report (#{report.application_name})"
+        $stdout.puts '=' * 80
+
+        if report.functions.empty?
+          $stdout.puts 'No functions found in application.'
+          $stdout.puts '=' * 80
+          return
+        end
+
+        report.functions.each do |fn_res|
+          print_function_iam_inference_text(fn_res)
+        end
+
+        unless report.diagnostics.empty?
+          $stdout.puts 'Diagnostics:'
+          report.diagnostics.each do |diag|
+            prefix = diag.severity == :error ? '[ERROR]' : '[WARN]'
+            $stdout.puts "  #{prefix} [#{diag.code}] #{diag.summary}"
+            if diag.suggested_action && !diag.suggested_action.empty?
+              $stdout.puts "    Suggested action: #{diag.suggested_action}"
+            end
+          end
+        end
+
+        $stdout.puts '=' * 80
+      end
+
+      def print_function_iam_inference_text(fn_res)
+        lang_label = fn_res.language ? " (#{fn_res.language})" : ''
+        status_label = fn_res.least_privilege_compliant? ? 'COMPLIANT' : 'NEEDS ATTENTION'
+        $stdout.puts "Function: #{fn_res.function_name}#{lang_label} [#{status_label}]"
+        $stdout.puts "  Analyzed Files:  #{fn_res.analyzed_files.empty? ? '(none)' : fn_res.analyzed_files.join(', ')}"
+
+        unless fn_res.detected_calls.empty?
+          $stdout.puts '  Detected SDK Calls:'
+          fn_res.detected_calls.each do |call|
+            $stdout.puts "    - #{call.file}:#{call.line} #{call.service}.#{call.sdk_method} -> " \
+                         "#{call.iam_actions.join(', ')}"
+          end
+        end
+
+        inferred_str = fn_res.inferred_actions.empty? ? '(none)' : fn_res.inferred_actions.join(', ')
+        granted_str = fn_res.granted_actions.empty? ? '(none)' : fn_res.granted_actions.join(', ')
+        $stdout.puts "  Inferred Actions: #{inferred_str}"
+        $stdout.puts "  Granted Actions:  #{granted_str}"
+        $stdout.puts "  Missing Actions:  #{fn_res.missing_actions.join(', ')}" unless fn_res.missing_actions.empty?
+        unless fn_res.excessive_actions.empty?
+          $stdout.puts "  Excessive Actions: #{fn_res.excessive_actions.join(', ')}"
+        end
+        $stdout.puts '  Generated IAM Policy:'
+        fn_res.to_policy_json(pretty: true).each_line { |line| $stdout.puts "    #{line}" }
+        $stdout.puts ''
+      end
+
       # ヘルプ・バージョン・エラー表示
 
       def print_version
@@ -2328,6 +2445,8 @@ module Veltrunode
             --rollback-sns <arn>     Amazon SNS Topic ARN to notify on deployment rollback
             --stack <name>           Target a specific stack in multi-stack applications
             --fail-on-drift          Exit with code 1 when drift is detected (for CI)
+            --policy-only            Output only inferred IAM Policy JSON for iam infer
+            --strict                 Fail with exit code 8 on missing or excessive IAM permissions
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --period <duration>      Time period for metrics (e.g. 1h, 24h, 7d, default: 24h)
@@ -2352,6 +2471,7 @@ module Veltrunode
             tail NAME [NAME2...]       # Stream CloudWatch Logs for Lambda functions in real time
             metrics [NAME]             # Display CloudWatch metrics for Lambda functions
             drift detect [STACK]       # Detect CloudFormation stack drift and display property diffs
+            iam infer [FUNCTION]       # Statically infer least-privilege IAM policies from function source code
         HELP
 
         if @options[:format] == :json
@@ -2380,7 +2500,9 @@ module Veltrunode
             { name: 'tail NAME [NAME2...]', description: 'Stream CloudWatch Logs for Lambda functions in real time' },
             { name: 'metrics [NAME]', description: 'Display CloudWatch metrics for Lambda functions' },
             { name: 'drift detect [STACK]',
-              description: 'Detect CloudFormation stack drift and display property diffs' }
+              description: 'Detect CloudFormation stack drift and display property diffs' },
+            { name: 'iam infer [FUNCTION]',
+              description: 'Statically infer least-privilege IAM policies from function source code' }
           ]
           output_json_success({ 'commands' => commands }, command: 'help')
         else

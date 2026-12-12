@@ -13,6 +13,7 @@ require_relative 'size_diagnostics'
 require_relative '../compiler/cloudformation'
 require_relative '../compiler/manifest'
 require_relative '../graph/stack_graph'
+require_relative '../iam/policy_inferrer'
 require_relative '../validation/engine'
 
 module Veltrunode
@@ -191,6 +192,11 @@ module Veltrunode
         cfn_context = { reused_layers: reused_layers_map }
         fn_code_hashes = build_function_code_hashes_map(function_results)
         cfn_context[:function_code_hashes] = fn_code_hashes unless fn_code_hashes.empty?
+
+        inferred_iam_report = infer_iam_permissions_for_build(functions)
+        inferred_iam_stmts = inferred_iam_report ? inferred_iam_report.inferred_statements_by_function : {}
+        cfn_context[:inferred_iam_statements] = inferred_iam_stmts unless inferred_iam_stmts.empty?
+
         template_data = Compiler::CloudFormation.generate(
           application,
           output_path: template_path,
@@ -207,12 +213,14 @@ module Veltrunode
 
         # 6. Compile Manifest
         manifest_path = File.join(output_dir, 'manifest.json')
+        manifest_inferred_policies = build_manifest_inferred_policies(inferred_iam_report)
         manifest_data = Compiler::Manifest.generate(
           application: application,
           function_results: function_results,
           layer_results: layer_results,
           output_path: manifest_path,
-          sbom_path: sbom_path
+          sbom_path: sbom_path,
+          inferred_iam_policies: manifest_inferred_policies
         )
 
         # 7. Size Diagnostics
@@ -394,6 +402,28 @@ module Veltrunode
         else
           []
         end
+      end
+
+      def infer_iam_permissions_for_build(functions)
+        return nil unless functions.any? { |fn| fn.respond_to?(:infer_permissions?) && fn.infer_permissions? }
+
+        IAM::PolicyInferrer.infer_application(
+          application,
+          source_dir: source_dir,
+          respect_auto_infer: true
+        )
+      end
+
+      def build_manifest_inferred_policies(report)
+        return nil unless report
+
+        policies = {}
+        report.functions.each do |fn_res|
+          next if fn_res.inferred_statements.empty?
+
+          policies[fn_res.function_name] = fn_res.inferred_policy
+        end
+        policies.empty? ? nil : policies
       end
 
       def resolve_allow_missing_gems(layer)
