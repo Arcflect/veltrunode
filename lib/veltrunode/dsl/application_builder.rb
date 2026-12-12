@@ -111,6 +111,9 @@ module Veltrunode
         if defaults_builder.event_sources_config
           @runtime_defaults[:event_sources] = defaults_builder.event_sources_config
         end
+        unless defaults_builder.infer_permissions_config.nil?
+          @runtime_defaults[:infer_permissions] = defaults_builder.infer_permissions_config
+        end
         @tags.merge!(defaults_builder.tags_config)
       end
 
@@ -186,7 +189,8 @@ module Veltrunode
                    custom_runtime: nil, cargo: nil, rust: nil, go: nil, binary: nil, bootstrap: nil,
                    entry: nil, bundle: nil, esbuild: nil, bun: nil, sourcemap: nil, source_map: nil,
                    minify: nil, external: nil, deployment_preference: nil,
-                   aliases: nil, alias_name: nil, auto_publish_alias: nil, versioning: nil, **, &)
+                   aliases: nil, alias_name: nil, auto_publish_alias: nil, versioning: nil,
+                   infer_permissions: nil, least_privilege: nil, **, &)
         alarms_cfg = alarms.nil? ? @runtime_defaults[:alarms] : alarms
         fn_url_cfg = function_url.nil? ? @runtime_defaults[:function_url] : function_url
         deploy_pref_cfg = if deployment_preference.nil?
@@ -196,6 +200,8 @@ module Veltrunode
                           end
         aliases_cfg = combine_aliases_defaults(aliases, alias_name, auto_publish_alias)
         versioning_cfg = versioning.nil? ? @runtime_defaults[:versioning] : versioning
+        infer_arg = infer_permissions.nil? ? least_privilege : infer_permissions
+        infer_perm_cfg = infer_arg.nil? ? @runtime_defaults[:infer_permissions] : infer_arg
         img_cfg = image.nil? ? container_image : image
         custom_rt_cfg = resolve_custom_runtime_arg(
           custom_runtime: custom_runtime,
@@ -244,7 +250,8 @@ module Veltrunode
           node_bundle_default: node_bundle_cfg,
           deployment_preference_default: deploy_pref_cfg,
           aliases_default: aliases_cfg,
-          versioning_default: versioning_cfg
+          versioning_default: versioning_cfg,
+          infer_permissions_default: infer_perm_cfg
         )
         builder.instance_eval(&) if block_given?
         @function_builders << builder
@@ -736,7 +743,8 @@ module Veltrunode
 
     class DefaultsBuilder < BaseBuilder
       attr_reader :logs_config, :tags_config, :tracing_config, :insights_config, :async_invoke_config, :alarms_config,
-                  :event_sources_config, :function_url_config, :architecture_config, :deployment_preference_config
+                  :event_sources_config, :function_url_config, :architecture_config, :deployment_preference_config,
+                  :infer_permissions_config
 
       def initialize
         super
@@ -750,6 +758,7 @@ module Veltrunode
         @function_url_config = nil
         @architecture_config = nil
         @deployment_preference_config = nil
+        @infer_permissions_config = nil
       end
 
       def architecture(arch)
@@ -953,6 +962,21 @@ module Veltrunode
         @deployment_preference_config = base unless base.empty?
       end
       alias canary deployment_preference
+
+      def infer_permissions(enabled_or_opts = true, **kwargs) # rubocop:disable Style/OptionalBooleanParameter
+        @infer_permissions_config = if enabled_or_opts == false
+                                      false
+                                    elsif enabled_or_opts.is_a?(Hash)
+                                      enabled_or_opts.merge(kwargs)
+                                    elsif enabled_or_opts.is_a?(Symbol) || enabled_or_opts.is_a?(String)
+                                      { mode: enabled_or_opts }.merge(kwargs)
+                                    elsif kwargs.empty?
+                                      enabled_or_opts
+                                    else
+                                      { enabled: enabled_or_opts }.merge(kwargs)
+                                    end
+      end
+      alias least_privilege infer_permissions
     end
   end
 end

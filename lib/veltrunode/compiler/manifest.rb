@@ -13,54 +13,63 @@ module Veltrunode
       MANIFEST_SCHEMA_VERSION = '1.0'
 
       class << self
-        def build_data(application:, function_results: [], layer_results: [], built_at: Time.now.utc, sbom_path: nil)
+        def build_data(application:, function_results: [], layer_results: [], built_at: Time.now.utc, sbom_path: nil,
+                       inferred_iam_policies: nil)
           new(
             application: application,
             function_results: function_results,
             layer_results: layer_results,
             built_at: built_at,
-            sbom_path: sbom_path
+            sbom_path: sbom_path,
+            inferred_iam_policies: inferred_iam_policies
           ).build_data
         end
 
-        def to_h(application:, function_results: [], layer_results: [], built_at: Time.now.utc, sbom_path: nil)
+        def to_h(application:, function_results: [], layer_results: [], built_at: Time.now.utc, sbom_path: nil,
+                 inferred_iam_policies: nil)
           new(
             application: application,
             function_results: function_results,
             layer_results: layer_results,
             built_at: built_at,
-            sbom_path: sbom_path
+            sbom_path: sbom_path,
+            inferred_iam_policies: inferred_iam_policies
           ).to_h
         end
 
-        def to_json(application:, function_results: [], layer_results: [], built_at: Time.now.utc, sbom_path: nil)
+        def to_json(application:, function_results: [], layer_results: [], built_at: Time.now.utc, sbom_path: nil,
+                    inferred_iam_policies: nil)
           new(
             application: application,
             function_results: function_results,
             layer_results: layer_results,
             built_at: built_at,
-            sbom_path: sbom_path
+            sbom_path: sbom_path,
+            inferred_iam_policies: inferred_iam_policies
           ).to_json
         end
 
         def generate(application:, output_path:, function_results: [], layer_results: [], built_at: Time.now.utc,
-                     sbom_path: nil)
+                     sbom_path: nil, inferred_iam_policies: nil)
           new(
             application: application,
             function_results: function_results,
             layer_results: layer_results,
             built_at: built_at,
-            sbom_path: sbom_path
+            sbom_path: sbom_path,
+            inferred_iam_policies: inferred_iam_policies
           ).generate(output_path)
         end
       end
 
-      def initialize(application:, function_results: [], layer_results: [], built_at: Time.now.utc, sbom_path: nil)
+      def initialize(application:, function_results: [], layer_results: [], built_at: Time.now.utc, sbom_path: nil,
+                     inferred_iam_policies: nil)
         @application = application
         @function_results = Array(function_results)
         @layer_results = Array(layer_results)
         @built_at = built_at.is_a?(Time) ? built_at.utc : Time.parse(built_at.to_s).utc
         @sbom_path = sbom_path&.to_s
+        @inferred_iam_policies = inferred_iam_policies
       end
 
       def build_data
@@ -88,6 +97,10 @@ module Veltrunode
 
         if @application.respond_to?(:rollback_notification?) && @application.rollback_notification?
           data['rollback_notification'] = @application.rollback_notification.to_h
+        end
+
+        if @inferred_iam_policies.is_a?(Hash) && !@inferred_iam_policies.empty?
+          data['inferred_iam_policies'] = deep_stringify_keys(@inferred_iam_policies)
         end
 
         if @application.respond_to?(:multi_stack?) && @application.multi_stack?

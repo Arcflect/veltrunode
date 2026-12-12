@@ -12,9 +12,9 @@ module Veltrunode
   module Model
     class Function
       attr_reader :handler, :runtime, :logical_name, :architecture, :memory, :timeout, :ephemeral_storage,
-                  :environment, :vpc_reference, :layers, :mounts, :iam_capabilities, :concurrency, :logging,
-                  :alarms, :subscription_filters, :tracing, :insights, :async_invoke, :event_sources, :function_url,
-                  :image, :custom_runtime, :node_bundle, :deployment_preference, :aliases, :versioning
+                  :environment, :vpc_reference, :layers, :mounts, :iam_capabilities, :infer_permissions, :concurrency,
+                  :logging, :alarms, :subscription_filters, :tracing, :insights, :async_invoke, :event_sources,
+                  :function_url, :image, :custom_runtime, :node_bundle, :deployment_preference, :aliases, :versioning
 
       alias efs_mounts mounts
       alias container_image image
@@ -37,6 +37,8 @@ module Veltrunode
         efs_mount: nil,
         mount: nil,
         iam_capabilities: [],
+        infer_permissions: nil,
+        least_privilege: nil,
         concurrency: nil,
         logging: nil,
         alarms: [],
@@ -112,6 +114,9 @@ module Veltrunode
         @layers = freeze_array(layers)
         @mounts = normalize_mounts_list(mounts, efs_mounts, efs_mount, mount)
         @iam_capabilities = freeze_array(iam_capabilities)
+        @infer_permissions = normalize_infer_permissions(
+          infer_permissions.nil? ? least_privilege : infer_permissions
+        )
         @concurrency = freeze_value(concurrency)
         @logging = freeze_value(logging)
         @alarms = freeze_array(alarms)
@@ -231,6 +236,15 @@ module Veltrunode
         return true if @versioning == true || @versioning.is_a?(Hash)
 
         aliases?
+      end
+
+      def infer_permissions?
+        !@infer_permissions.nil? && @infer_permissions['enabled'] == true
+      end
+      alias least_privilege? infer_permissions?
+
+      def infer_permissions_mode
+        @infer_permissions&.fetch('mode', nil)
       end
 
       def auto_publish_version?
@@ -1277,6 +1291,38 @@ module Veltrunode
         return freeze_hash(val) if val.is_a?(Hash)
 
         raise ValidationError, "Invalid versioning configuration: #{val.class}"
+      end
+
+      def normalize_infer_permissions(val)
+        return nil if val.nil? || val == false
+        return { 'enabled' => true, 'mode' => 'replace' }.freeze if val == true
+
+        if val.is_a?(Symbol) || val.is_a?(String)
+          mode = val.to_s.strip.downcase
+          validate_infer_permissions_mode!(mode)
+          return { 'enabled' => true, 'mode' => mode }.freeze
+        end
+
+        raise ValidationError, "Invalid infer_permissions configuration: #{val.class}" unless val.is_a?(Hash)
+
+        raw = freeze_hash(val)
+        enabled = !raw.key?('enabled') || (raw['enabled'] ? true : false)
+        return nil unless enabled
+
+        mode = (raw['mode'] || 'replace').to_s.strip.downcase
+        validate_infer_permissions_mode!(mode)
+
+        normalized = { 'enabled' => true, 'mode' => mode }
+        normalized['resources'] = raw['resources'] if raw['resources'].is_a?(Hash) && !raw['resources'].empty?
+        normalized['infer_resources'] = raw['infer_resources'] ? true : false if raw.key?('infer_resources')
+        normalized.freeze
+      end
+
+      def validate_infer_permissions_mode!(mode)
+        return if %w[replace merge warn_only].include?(mode)
+
+        raise ValidationError,
+              "Invalid infer_permissions mode '#{mode}'. Supported modes: replace, merge, warn_only."
       end
 
       def validate_broker_event_sources(context, diagnostics)

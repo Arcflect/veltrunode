@@ -30,6 +30,7 @@ require_relative 'alias_compiler'
 require_relative 'code_deploy_compiler'
 require_relative '../../graph/resource_graph'
 require_relative '../../graph/stack_graph'
+require_relative '../../iam/policy_inferrer'
 require_relative '../../version'
 
 module Veltrunode
@@ -486,11 +487,15 @@ module Veltrunode
           end
           local_layer_names = layer_ref_map.keys.reject { |k| reused_layers_map.key?(k) }
 
+          inferred_iam_map = resolve_inferred_iam_statements_map(fn_nodes)
+
           fn_nodes.each do |fn|
             # Lambda Execution Role
+            role_ctx = context.merge(mount_map: mount_map)
+            role_ctx = role_ctx.merge(inferred_iam_statements: inferred_iam_map) unless inferred_iam_map.empty?
             role_res = RoleCompiler.compile_lambda_role(
               fn,
-              context: context.merge(mount_map: mount_map),
+              context: role_ctx,
               mount_map: mount_map
             )
             resources.merge!(role_res)
@@ -1009,6 +1014,22 @@ module Veltrunode
           elsif application.is_a?(Hash)
             application[method_name.to_sym] || application[method_name.to_s]
           end
+        end
+
+        def resolve_inferred_iam_statements_map(fn_nodes)
+          explicit = context['inferred_iam_statements'] || context[:inferred_iam_statements]
+          return explicit if explicit.is_a?(Hash) && !explicit.empty?
+
+          src_dir = context['source_dir'] || context[:source_dir]
+          return {} if src_dir.nil? || src_dir.to_s.strip.empty?
+          return {} unless fn_nodes.any? { |fn| fn.respond_to?(:infer_permissions?) && fn.infer_permissions? }
+
+          report = IAM::PolicyInferrer.infer_application(
+            application,
+            source_dir: src_dir.to_s,
+            respect_auto_infer: true
+          )
+          report.inferred_statements_by_function
         end
 
         def resolve_reused_layers

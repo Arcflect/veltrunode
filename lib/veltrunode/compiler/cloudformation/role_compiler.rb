@@ -146,12 +146,8 @@ module Veltrunode
             'Resource' => [log_group_arn]
           }
 
-          # ケーパビリティから展開されたIAMポリシー
-          caps = extract_val(target, :iam_capabilities) || []
-          if caps && !caps.empty?
-            expanded = Model::CapabilityExpander.expand_all(caps, context)
-            statements.concat(expanded)
-          end
+          # ケーパビリティおよびソースコード推論から展開されたIAMポリシー
+          append_capability_and_inferred_statements(statements, fn_name)
 
           # EFSマウント時: elasticfilesystem:ClientMount, ClientWrite 権限および KMS 暗号化キー利用権限を追加
           mounts = extract_val(target, :mounts) || []
@@ -731,6 +727,38 @@ module Veltrunode
           end
 
           { 'Fn::Sub' => "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/#{kms_str}" }
+        end
+
+        def append_capability_and_inferred_statements(statements, fn_name)
+          caps = extract_val(target, :iam_capabilities) || []
+          inferred_stmts = resolve_inferred_iam_statements(fn_name)
+          infer_enabled = target.respond_to?(:infer_permissions?) && target.infer_permissions?
+          infer_mode = target.respond_to?(:infer_permissions_mode) ? target.infer_permissions_mode : 'replace'
+
+          if infer_enabled && infer_mode == 'replace'
+            statements.concat(inferred_stmts) unless inferred_stmts.empty?
+            return
+          end
+
+          if caps && !caps.empty?
+            expanded = Model::CapabilityExpander.expand_all(caps, context)
+            statements.concat(expanded)
+          end
+
+          return if inferred_stmts.empty?
+          return if infer_enabled && infer_mode == 'warn_only'
+
+          statements.concat(inferred_stmts)
+        end
+
+        def resolve_inferred_iam_statements(fn_name)
+          direct = context['inferred_statements'] || context[:inferred_statements]
+          return Array(direct) if direct.is_a?(Array) && !direct.empty?
+
+          map = context['inferred_iam_statements'] || context[:inferred_iam_statements]
+          return [] unless map.is_a?(Hash)
+
+          Array(map[fn_name.to_s] || map[fn_name.to_sym])
         end
 
         def extract_val(obj, method_name)
