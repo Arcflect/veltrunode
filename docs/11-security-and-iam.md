@@ -79,6 +79,63 @@ end
 
 高水準の「ケーパビリティ」は、設定の利便性を高めるための宣言であり、背後で隠された独自の魔法ではありません。各ケーパビリティは、生成された出力ファイル内にドキュメント化されているバージョン管理されたマッピングルールに従って展開されます。必要に応じて、ユーザーは明示的な IAM アクションを直接指定することもできます。
 
+## IAM 最小権限の自動推論 (Automatic IAM Least-Privilege Inference)
+
+開発者が過剰な権限（`s3:*` 等）を誤って付与することや、逆に実行時 `AccessDeniedException` を引き起こす権限不足を防ぐため、Veltrunode は Lambda 関数のソースコード（Ruby / Python / JavaScript・TypeScript）を静的解析し、呼び出している AWS SDK メソッドから最小限の IAM Action を自動推論します。
+
+### 1. 対応ランタイム・AWS SDK
+
+| 言語 / ランタイム | 静的解析対象 | 検出例 |
+|---|---|---|
+| **Ruby** (`ruby3.x`) | `aws-sdk-*` (`Aws::S3::Client`, `Aws::S3::Resource`, `Aws::DynamoDB::Client`, `Aws::SQS::Client`, `Aws::SNS::Client`, `Aws::SSM::Client`, `Aws::SecretsManager::Client`, `Aws::KMS::Client` 等) および `require_relative` 依存ファイル | `s3.get_object(...)` → `s3:GetObject`<br>`s3.put_object(...)` → `s3:PutObject` |
+| **Python** (`python3.x`) | `boto3.client(...)`, `boto3.resource(...)`, `boto3.Session`, `Table` / `Bucket` / `Object` および相対インポート | `s3.get_object(...)` → `s3:GetObject`<br>`table.put_item(...)` → `dynamodb:PutItem` |
+| **JavaScript / TypeScript** (`nodejs*`) | AWS SDK v3 (`@aws-sdk/client-*`, `@aws-sdk/lib-dynamodb` の `*Command` クラス) および AWS SDK v2 (`AWS.S3`, `AWS.DynamoDB.DocumentClient`)、相対 `import` / `require` | `new GetObjectCommand(...)` → `s3:GetObject`<br>`new PutCommand(...)` → `dynamodb:PutItem` |
+
+リテラル文字列で S3 バケット名や DynamoDB テーブル名等が明示されている場合、可能な範囲でリソース ARN（例: `arn:aws:s3:::my-bucket/*`、`arn:aws:s3:::my-bucket`）まで最小スコープに絞り込みます。動的変数（環境変数等）が含まれる場合は安全のため `*` にフォールバックします（アクションは常に具体名のみを生成）。
+
+### 2. 最小権限 IAM Policy の自動生成（DSL）
+
+`infer_permissions true`（エイリアス: `least_privilege true` / `auto_iam true` / `permit { auto_infer }`）を指定すると、ビルド・コンパイル時にソースコードから検出されたアクションのみを含む IAM Policy が `AWS::IAM::Role` へ自動生成されます。
+
+```ruby
+Veltrunode.application('billing-worker') do
+  aws region: 'ap-northeast-1', account: '123456789012'
+  stage :prod
+
+  # アプリ全体のデフォルトとして有効化することも可能
+  defaults do
+    infer_permissions true
+  end
+
+  function :processor do
+    handler 'functions/processor.handler'
+    runtime 'ruby3.3'
+    # replace（デフォルト）: 検出アクションのみで最小権限ポリシーを生成
+    # merge: 明示的 permit に加えて検出アクションを補完
+    # warn_only: ロールは変更せず過不足の警告診断のみ出力
+    infer_permissions mode: :replace
+  end
+end
+```
+
+### 3. 不足・過剰権限の警告診断と CLI コマンド
+
+`veltrunode validate` / `veltrunode build` / `veltrunode iam infer` 実行時に、ソースコードから推論された必要アクションと `permit` で付与された権限を照合し、過不足がある場合は警告診断を出力します。
+
+- **`VLT-IAM-MISSING-ACTION` (warning)**: ソースコードが呼び出している AWS SDK 操作に必要な IAM Action が `permit` に含まれていない場合に警告（該当ファイル・行番号・推奨 IAM Policy JSON を `evidence` に含む）。
+- **`VLT-IAM-EXCESSIVE-ACTION` (warning)**: `s3:*` や `*` のような過剰ワイルドカード権限、またはソースコード内で使用されていない未使用アクションが付与されている場合に警告し、最小権限アクション一覧への縮小を提案。
+
+```bash
+# 全関数を解析して最小権限ポリシーと過不足診断を表示
+veltrunode iam infer
+
+# 特定関数の生成された IAM Policy JSON のみ出力
+veltrunode iam infer processor --policy-only
+
+# CI ゲート用: 過不足権限があれば終了コード 8 (EXIT_POLICY_VIOLATION) で終了
+veltrunode iam infer --strict --format json
+```
+
 ## 分散トレーシングと IAM 権限 (Tracing and IAM Permissions)
 
 Lambda 関数で X-Ray トレーシング（`tracing: :active` または `tracing: :pass_through`）が有効化された場合、Lambda 実行ロールに AWS 管理ポリシー `AWSXRayDaemonWriteAccess`（`arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess`）が自動的にアタッチされます。

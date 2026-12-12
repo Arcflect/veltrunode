@@ -236,4 +236,102 @@ RSpec.describe 'IAM Least-Privilege Automatic Inference Integration' do
       expect(diagnostics.map(&:code)).not_to include('VLT-IAM-MISSING-ACTION', 'VLT-IAM-EXCESSIVE-ACTION')
     end
   end
+
+  describe 'CLI integration (veltrunode iam infer / validate)' do
+    let(:veltrunodefile_path) { File.join(tmp_dir, 'Veltrunodefile') }
+
+    before do
+      write_file('functions/media.rb', <<~RUBY)
+        require 'aws-sdk-s3'
+
+        def handler(event:, context:)
+          s3 = Aws::S3::Client.new
+          s3.get_object(bucket: 'media-assets', key: 'a.png')
+          s3.put_object(bucket: 'media-assets', key: 'b.png', body: 'bin')
+        end
+      RUBY
+
+      write_file('Veltrunodefile', <<~RUBY)
+        Veltrunode.application('media-app') do
+          aws region: 'ap-northeast-1', account: '123456789012'
+          stage :dev
+
+          function :media do
+            handler 'functions/media.handler'
+            runtime 'ruby3.3'
+            permit do
+              allow actions: ['s3:*'], resources: ['*']
+            end
+          end
+        end
+      RUBY
+    end
+
+    def run_cli(*args)
+      stdout = StringIO.new
+      stderr = StringIO.new
+      orig_out = $stdout
+      orig_err = $stderr
+      code = nil
+      begin
+        $stdout = stdout
+        $stderr = stderr
+        code = Veltrunode::CLI::Router.run(args)
+      ensure
+        $stdout = orig_out
+        $stderr = orig_err
+      end
+      [code, stdout.string, stderr.string]
+    end
+
+    it 'renders inferred actions, generated IAM policy, and excessive permission warnings in text mode' do
+      code, out, _err = run_cli('iam', 'infer', '--file', veltrunodefile_path)
+
+      expect(code).to eq(Veltrunode::CLI::EXIT_SUCCESS)
+      expect(out).to include('Veltrunode IAM Least-Privilege Inference Report')
+      expect(out).to include('Function: media (ruby) [NEEDS ATTENTION]')
+      expect(out).to include('Inferred Actions: s3:GetObject, s3:PutObject')
+      expect(out).to include('Excessive Actions: s3:*')
+      expect(out).to include('[WARN] [VLT-IAM-EXCESSIVE-ACTION]')
+      expect(out).to include('"s3:GetObject"')
+      expect(out).to include('"s3:PutObject"')
+    end
+
+    it 'outputs only the generated IAM Policy JSON when --policy-only is specified' do
+      code, out, _err = run_cli('iam', 'infer', 'media', '--file', veltrunodefile_path, '--policy-only')
+
+      expect(code).to eq(Veltrunode::CLI::EXIT_SUCCESS)
+      policy = JSON.parse(out)
+      expect(policy['Version']).to eq('2012-10-17')
+      expect(policy['Statement'].first['Action']).to eq(%w[s3:GetObject s3:PutObject])
+      expect(policy['Statement'].first['Resource']).to eq(['arn:aws:s3:::media-assets/*'])
+    end
+
+    it 'exits with EXIT_POLICY_VIOLATION (8) in --strict mode with structured JSON diagnostics' do
+      code, _out, err = run_cli('iam', 'infer', '--file', veltrunodefile_path, '--strict', '--format', 'json')
+
+      expect(code).to eq(Veltrunode::CLI::EXIT_POLICY_VIOLATION)
+      parsed = JSON.parse(err)
+      expect(parsed['status']).to eq('error')
+      expect(parsed.dig('data', 'compliant')).to be false
+      expect(parsed['diagnostics'].map { |d| d['code'] }).to include('VLT-IAM-EXCESSIVE-ACTION')
+    end
+
+    it 'outputs VLT-IAM-EXCESSIVE-ACTION warning during veltrunode validate' do
+      code, out, _err = run_cli('validate', '--file', veltrunodefile_path)
+
+      expect(code).to eq(Veltrunode::CLI::EXIT_SUCCESS)
+      expect(out).to include('[WARN] [VLT-IAM-EXCESSIVE-ACTION]')
+      expect(out).to include('Validation successful.')
+    end
+
+    it 'documents iam infer and options in CLI help' do
+      code, out, _err = run_cli('--help')
+
+      expect(code).to eq(Veltrunode::CLI::EXIT_SUCCESS)
+      expect(out).to include('iam infer [FUNCTION]')
+      expect(out).to include('--policy-only')
+      expect(out).to include('--strict')
+    end
+  end
 end
