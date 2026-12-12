@@ -104,6 +104,10 @@ module Veltrunode
           execute_drift_detect
         elsif match_command?('iam infer') || match_command?('iam audit')
           execute_iam_infer
+        elsif match_command?('guardrails check') || match_command?('scp check')
+          execute_guardrails_check
+        elsif match_command?('guardrails init') || match_command?('scp init')
+          execute_guardrails_init
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -404,6 +408,20 @@ module Veltrunode
           @argv.delete('--strict')
         end
 
+        # --guardrails / --scp オプションの抽出 (Organization SCP Guardrails)
+        %w[--guardrails --scp].each do |flag|
+          if (idx = @argv.index(flag))
+            if (val = @argv[idx + 1])
+              @options[:guardrails] = val
+              @argv.delete_at(idx + 1)
+            end
+            @argv.delete_at(idx)
+          elsif (idx = @argv.find_index { |arg| arg.start_with?("#{flag}=") })
+            @options[:guardrails] = @argv[idx].split('=', 2)[1]
+            @argv.delete_at(idx)
+          end
+        end
+
         # --color / --no-color フラグの抽出 (Diff)
         if @argv.include?('--no-color')
           @options[:color] = false
@@ -501,7 +519,9 @@ module Veltrunode
         source_dir = @options[:file] ? File.dirname(File.expand_path(@options[:file])) : Dir.pwd
         source_dir = Dir.pwd if source_dir.empty? || source_dir == '.'
 
-        diagnostics = Veltrunode::Validation::Engine.run(application, source_dir: source_dir)
+        val_opts = { source_dir: source_dir }
+        val_opts[:guardrails_path] = @options[:guardrails] if @options[:guardrails]
+        diagnostics = Veltrunode::Validation::Engine.run(application, **val_opts)
 
         if @options[:aws]
           require_relative 'aws/inspectors'
@@ -547,6 +567,7 @@ module Veltrunode
             no_cache: no_cache
           }
           build_opts[:no_docker] = true if @options[:no_docker]
+          build_opts[:guardrails_path] = @options[:guardrails] if @options[:guardrails]
           result = Veltrunode::Build::Pipeline.execute(
             application,
             **build_opts
@@ -652,7 +673,9 @@ module Veltrunode
         source_dir = @options[:file] ? File.dirname(File.expand_path(@options[:file])) : Dir.pwd
         source_dir = Dir.pwd if source_dir.empty? || source_dir == '.'
 
-        diagnostics = Veltrunode::Validation::Engine.run(application, source_dir: source_dir)
+        val_opts = { source_dir: source_dir }
+        val_opts[:guardrails_path] = @options[:guardrails] if @options[:guardrails]
+        diagnostics = Veltrunode::Validation::Engine.run(application, **val_opts)
         errors = diagnostics.select { |d| d.severity == :error }
         return handle_validation_error(diagnostics) unless errors.empty?
 
@@ -663,6 +686,7 @@ module Veltrunode
             no_cache: no_cache
           }
           build_opts[:no_docker] = true if @options[:no_docker]
+          build_opts[:guardrails_path] = @options[:guardrails] if @options[:guardrails]
           build_result = Veltrunode::Build::Pipeline.execute(
             application,
             **build_opts
@@ -2400,6 +2424,93 @@ module Veltrunode
         $stdout.puts ''
       end
 
+      def execute_guardrails_check
+        application = load_application!
+        source_dir = @options[:file] ? File.dirname(File.expand_path(@options[:file])) : Dir.pwd
+        source_dir = Dir.pwd if source_dir.empty? || source_dir == '.'
+
+        report = Veltrunode::IAM::GuardrailEvaluator.evaluate_application(
+          application,
+          source_dir: source_dir,
+          guardrails_path: @options[:guardrails]
+        )
+
+        exit_code = report.compliant? ? EXIT_SUCCESS : EXIT_POLICY_VIOLATION
+
+        if @options[:format] == :json
+          if exit_code == EXIT_SUCCESS
+            output_json_success(report.to_h, report.diagnostics)
+          else
+            msg = "Organization guardrail check failed with #{report.errors_count} violation(s)."
+            output_json_error(msg, exit_code, report.diagnostics, data: report.to_h)
+          end
+        else
+          output_guardrails_check_text(report)
+        end
+
+        exit_code
+      end
+
+      def execute_guardrails_init
+        target_arg = @argv.reject { |arg| arg.start_with?('-') }.first
+        dest = target_arg || '.veltrunode/guardrails.yml'
+        abs_dest = File.expand_path(dest)
+
+        if File.exist?(abs_dest)
+          msg = "Guardrail policy file already exists: #{dest}"
+          return handle_error(msg, EXIT_INVALID_INPUT)
+        end
+
+        FileUtils.mkdir_p(File.dirname(abs_dest))
+        File.write(abs_dest, Veltrunode::IAM::GuardrailPolicy.default_template_yaml)
+
+        if @options[:format] == :json
+          output_json_success({ 'message' => "Created guardrail policy file: #{dest}", 'path' => abs_dest })
+        else
+          $stdout.puts "Created guardrail policy file: #{dest}"
+          $stdout.puts 'Run `veltrunode validate` or `veltrunode guardrails check` to verify compliance.'
+        end
+
+        EXIT_SUCCESS
+      end
+
+      def output_guardrails_check_text(report)
+        $stdout.puts '=' * 80
+        $stdout.puts '  Veltrunode Organization Guardrails (SCP) Compliance Report'
+        $stdout.puts '=' * 80
+
+        if report.policy.nil? && report.diagnostics.empty?
+          $stdout.puts 'No organization guardrail policy file found.'
+          $stdout.puts 'Hint: Create .veltrunode/guardrails.yml via `veltrunode guardrails init` ' \
+                       'or pass `--guardrails <path>`.'
+          $stdout.puts '=' * 80
+          return
+        end
+
+        if report.policy
+          $stdout.puts "Policy:            #{report.policy.name} (#{report.policy.enforcement})"
+          $stdout.puts "Source:            #{report.policy.source_path}" if report.policy.source_path
+          $stdout.puts "Checked Resources: #{Array(report.checked_resources).size}"
+        end
+
+        status = report.compliant? ? 'COMPLIANT' : "NON-COMPLIANT (#{report.errors_count} violation(s))"
+        $stdout.puts "Status:            #{status}"
+
+        unless report.diagnostics.empty?
+          $stdout.puts ''
+          $stdout.puts 'Violations / Diagnostics:'
+          report.diagnostics.each do |diag|
+            prefix = diag.severity == :error ? '[ERROR]' : '[WARN]'
+            $stdout.puts "  #{prefix} [#{diag.code}] #{diag.summary}"
+            if diag.suggested_action && !diag.suggested_action.empty?
+              $stdout.puts "    Suggested action: #{diag.suggested_action}"
+            end
+          end
+        end
+
+        $stdout.puts '=' * 80
+      end
+
       # ヘルプ・バージョン・エラー表示
 
       def print_version
@@ -2447,6 +2558,7 @@ module Veltrunode
             --fail-on-drift          Exit with code 1 when drift is detected (for CI)
             --policy-only            Output only inferred IAM Policy JSON for iam infer
             --strict                 Fail with exit code 8 on missing or excessive IAM permissions
+            --guardrails <path>      Path to organization SCP/guardrail policy file (YAML/JSON)
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --period <duration>      Time period for metrics (e.g. 1h, 24h, 7d, default: 24h)
@@ -2472,6 +2584,8 @@ module Veltrunode
             metrics [NAME]             # Display CloudWatch metrics for Lambda functions
             drift detect [STACK]       # Detect CloudFormation stack drift and display property diffs
             iam infer [FUNCTION]       # Statically infer least-privilege IAM policies from function source code
+            guardrails check           # Check application compliance against organization SCP guardrails
+            guardrails init [PATH]     # Generate a starter organization guardrails file (.veltrunode/guardrails.yml)
         HELP
 
         if @options[:format] == :json
@@ -2502,7 +2616,11 @@ module Veltrunode
             { name: 'drift detect [STACK]',
               description: 'Detect CloudFormation stack drift and display property diffs' },
             { name: 'iam infer [FUNCTION]',
-              description: 'Statically infer least-privilege IAM policies from function source code' }
+              description: 'Statically infer least-privilege IAM policies from function source code' },
+            { name: 'guardrails check',
+              description: 'Check application compliance against organization SCP guardrails' },
+            { name: 'guardrails init [PATH]',
+              description: 'Generate a starter organization guardrails file (.veltrunode/guardrails.yml)' }
           ]
           output_json_success({ 'commands' => commands }, command: 'help')
         else
