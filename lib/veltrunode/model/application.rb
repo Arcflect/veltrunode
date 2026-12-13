@@ -29,7 +29,8 @@ module Veltrunode
                   :stacks,
                   :stack_exports,
                   :parent_stacks_map,
-                  :rollback_notification
+                  :rollback_notification,
+                  :guardrails
 
       def initialize(
         positional_name = nil,
@@ -60,7 +61,8 @@ module Veltrunode
         stacks: [],
         stack_exports: [],
         parent_stacks_map: {},
-        rollback_notification: nil
+        rollback_notification: nil,
+        guardrails: nil
       )
         app_name = positional_name || name
         validate!(name: app_name, region: region, stage: stage)
@@ -99,8 +101,13 @@ module Veltrunode
         @stack_exports = Array(stack_exports).dup.freeze
         @parent_stacks_map = (parent_stacks_map || {}).dup.freeze
         @rollback_notification = rollback_notification
+        @guardrails = Array(guardrails).compact.freeze
 
         freeze
+      end
+
+      def guardrails?
+        !@guardrails.empty?
       end
 
       def rollback_notification?
@@ -154,7 +161,8 @@ module Veltrunode
           stacks: @stacks,
           stack_exports: @stack_exports,
           parent_stacks_map: @parent_stacks_map,
-          rollback_notification: @rollback_notification
+          rollback_notification: @rollback_notification,
+          guardrails: @guardrails
         )
       end
 

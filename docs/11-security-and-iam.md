@@ -75,6 +75,110 @@ Veltrunode.application "custom-app" do
 end
 ```
 
+## 組織 SCP ガードレールと CI 自動ゲート (Organization SCP Guardrails & CI Gate)
+
+AWS Organizations のサービスコントロールポリシー（SCP）で禁止されているリージョンやリソース種別、または組織標準の必須タグをデプロイ前にローカルおよび CI パイプラインで自動検証できます。ガードレール違反は `policy_violation: true` のエラー診断として出力され、CLI は終了コード `8`（`EXIT_POLICY_VIOLATION`）で安全に停止します。
+
+### 1. ガードレール定義ファイルの形式
+
+Veltrunode 独自の YAML / JSON 形式に加え、AWS Organizations からエクスポートした **ネイティブ SCP JSON**（`Version` / `Statement`）もそのまま読み込めます。
+
+#### YAML 形式（例: `.veltrunode/guardrails.yml`）
+
+```yaml
+version: "1.0"
+name: "acme-org-scp-guardrails"
+enforcement: error # error (デフォルト) | warning
+
+# 許可リージョン / 禁止リージョン
+allowed_regions:
+  - ap-northeast-1
+  - ap-northeast-3
+
+# 必須タグ（キー必須・許可値リスト・正規表現パターン対応）
+required_tags:
+  - Owner
+  - key: CostCenter
+    pattern: "^CC-[0-9]{4}$"
+  - key: Environment
+    allowed_values: [dev, staging, prod, production]
+
+# 禁止リソース種別（CloudFormation Type、ワイルドカード、短縮名 efs / function_url 等対応）
+denied_resources:
+  - AWS::Lambda::Url
+  - AWS::EFS::*
+
+# 禁止 IAM アクション・許可アカウント・許可ランタイム（任意）
+denied_actions:
+  - "iam:*"
+  - "s3:DeleteBucket"
+allowed_accounts:
+  - "123456789012"
+allowed_runtimes:
+  - ruby3.3
+  - python3.12
+  - nodejs20.x
+```
+
+### 2. 読み込み優先順位と適用方法
+
+1. **CLI オプション**: `veltrunode validate --guardrails path/to/guardrails.yml`（エイリアス `--scp`）
+2. **環境変数**: `VELTRUNODE_GUARDRAILS_FILE`（または `VELTRUNODE_SCP_FILE`）
+3. **Veltrunodefile DSL**:
+   ```ruby
+   Veltrunode.application 'orders-api' do
+     aws region: 'ap-northeast-1', account: '123456789012'
+     tags Owner: 'platform-team', CostCenter: 'CC-1001', Environment: 'prod'
+
+     # 外部ファイル指定、またはインラインブロック指定が可能
+     guardrails '.veltrunode/guardrails.yml'
+   end
+   ```
+4. **プロジェクト既定ファイルの自動検出**: `.veltrunode/guardrails.yml`（`.yaml` / `.json`）または `veltrunode-guardrails.yml` が存在すれば `veltrunode validate` / `plan` / `build` / `deploy` で自動的に適用されます。
+
+### 3. コンプライアンス違反エラーコード一覧
+
+| エラーコード | 検証対象 | 終了コード | 修正ガイドの例 |
+| :--- | :--- | :--- | :--- |
+| `VLT-IAM-SCP-REGION` | 許可リージョン外 / 禁止リージョン指定 | `8` | `aws region:` を許可リージョンへ変更する |
+| `VLT-IAM-SCP-TAG` | 必須タグ欠落 / 許可値・パターン不一致 | `8` | `tags` または `defaults { tags ... }` に必須タグを定義する |
+| `VLT-IAM-SCP-RESOURCE` | 禁止された CloudFormation リソース種別の使用 | `8` | 該当リソース定義を削除または代替構成へ変更する |
+| `VLT-IAM-SCP-ACTION` | SCP で禁止された IAM アクションの付与 | `8` | `permit` ブロックから禁止アクションを削除する |
+| `VLT-IAM-SCP-ACCOUNT` | 許可アカウント外の `account_constraint` | `8` | 承認済みアカウント ID を `aws account:` に設定する |
+| `VLT-IAM-SCP-RUNTIME` | 許可されていないランタイムの指定 | `8` | 承認済みランタイムへ更新する |
+| `VLT-IAM-SCP-FILE` | ガードレール定義ファイルの未存在・構文エラー | `8` | ファイルパスや YAML/JSON 構文を修正する |
+
+### 4. CLI コマンドと CI パイプライン自動ゲートチェック
+
+```bash
+# スターター用ガードレールファイルを生成
+veltrunode guardrails init
+
+# 組織ガードレール単体でのコンプライアンスチェック
+veltrunode guardrails check --guardrails .veltrunode/guardrails.yml
+
+# validate 時に組織ガードレールを含めて一括検証（違反時は終了コード 8 で停止）
+veltrunode validate --guardrails org-scp.json --format json
+```
+
+GitHub Actions 等の CI パイプラインでは、`VELTRUNODE_GUARDRAILS_FILE` または `--guardrails` を指定して Pull Request 時に自動でゲートチェックを実行できます。
+
+```yaml
+jobs:
+  compliance-gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+      - name: Organization SCP Guardrail Gate
+        env:
+          VELTRUNODE_GUARDRAILS_FILE: .veltrunode/guardrails.yml
+        run: bundle exec veltrunode validate --format json
+```
+
 ## ケーパビリティの展開 (Capability Expansion)
 
 高水準の「ケーパビリティ」は、設定の利便性を高めるための宣言であり、背後で隠された独自の魔法ではありません。各ケーパビリティは、生成された出力ファイル内にドキュメント化されているバージョン管理されたマッピングルールに従って展開されます。必要に応じて、ユーザーは明示的な IAM アクションを直接指定することもできます。

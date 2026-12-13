@@ -295,8 +295,11 @@ module Veltrunode
                   bundler-cache: true
               - name: Run RSpec
                 run: bundle exec rspec
-              - name: Validate Veltrunode Configuration
-                run: bundle exec veltrunode validate
+              - name: Validate Veltrunode Configuration & SCP Guardrails
+                env:
+                  # Optionally set VELTRUNODE_GUARDRAILS_FILE in CI variables to enforce shared org SCP guardrails
+                  VELTRUNODE_GUARDRAILS_FILE: ${{ vars.VELTRUNODE_GUARDRAILS_FILE }}
+                run: bundle exec veltrunode validate --format json
       YAML
     end
 

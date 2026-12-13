@@ -14,6 +14,7 @@ require_relative '../compiler/cloudformation'
 require_relative '../compiler/manifest'
 require_relative '../graph/stack_graph'
 require_relative '../iam/policy_inferrer'
+require_relative '../iam/guardrail_policy'
 require_relative '../validation/engine'
 
 module Veltrunode
@@ -41,7 +42,8 @@ module Veltrunode
           check_manifest: true,
           allow_missing_gems: false,
           cache_config: nil,
-          s3_client: nil
+          s3_client: nil,
+          guardrails_path: nil
         )
           new(
             application: application,
@@ -55,7 +57,8 @@ module Veltrunode
             check_manifest: check_manifest,
             allow_missing_gems: allow_missing_gems,
             cache_config: cache_config,
-            s3_client: s3_client
+            s3_client: s3_client,
+            guardrails_path: guardrails_path
           ).execute
         end
       end
@@ -86,13 +89,15 @@ module Veltrunode
         check_manifest: true,
         allow_missing_gems: false,
         cache_config: nil,
-        s3_client: nil
+        s3_client: nil,
+        guardrails_path: nil
       )
         @application = application
         @source_dir = File.expand_path(source_dir.to_s.empty? ? Dir.pwd : source_dir.to_s)
         @output_dir = output_dir ? File.expand_path(output_dir.to_s) : File.join(@source_dir, 'build')
         @no_cache = no_cache ? true : false
         @no_docker = no_docker ? true : false
+        @guardrails_path = guardrails_path
         @skip_validation = skip_validation ? true : false
         @aws_client = aws_client
         @check_aws = check_aws ? true : false
@@ -386,7 +391,12 @@ module Veltrunode
       end
 
       def run_validation
-        diagnostics = Validation::Engine.run(application)
+        resolved_guardrails = @guardrails_path || IAM::GuardrailPolicy.discover_default_file(source_dir)
+        diagnostics = if resolved_guardrails
+                        Validation::Engine.run(application, guardrails_path: resolved_guardrails)
+                      else
+                        Validation::Engine.run(application)
+                      end
         errors = diagnostics.select { |d| d.severity == :error }
 
         return diagnostics if errors.empty?
