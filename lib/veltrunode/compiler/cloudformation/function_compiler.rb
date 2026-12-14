@@ -174,6 +174,11 @@ module Veltrunode
           return {} unless env_hash.is_a?(Hash)
 
           env_hash.each_with_object({}) do |(k, v), memo|
+            if v.respond_to?(:dynamic_reference?) && v.dynamic_reference?
+              memo[k.to_s] = v.to_cfn_string
+              next
+            end
+
             if v.respond_to?(:secret?) && v.secret?
               raise ValidationError, "SecretValue cannot be embedded into CloudFormation templates (env var '#{k}')"
             end

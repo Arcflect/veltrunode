@@ -309,6 +309,22 @@ EFS マウント定義（`efs_mount` / `managed_access_point`）で顧客管理�
   - ワイルドカード（`*`）は一切使用せず、マウント定義で指定された KMS キー ARN（または CloudFormation パラメータ参照 `Ref`）のみにスコープが限定されます。
   - ワイルドカードアクション（`kms:*`）も使用しないため、本番ポリシーパックの `deny_wildcard_actions` にも完全準拠します。
 
+## Secrets Manager / SSM Parameter Store 動的参照と最小 IAM 権限
+
+関数の環境変数（`env: { ... }` / `environment` / `defaults { env ... }`）に `secret(...)` または `parameter(...)` ヘルパーを使用した場合、コンパイラは生シークレットを一切出力せず、安全な CloudFormation 動的参照（`{{resolve:secretsmanager:...}}` / `{{resolve:ssm:...}}` / `{{resolve:ssm-secure:...}}`）へ自動展開します。
+
+同時に、`RoleCompiler` が Lambda 実行ロール（`AWS::IAM::Role`）へ対象シークレットまたはパラメータのみに厳密スコープされた最小限の読み取り権限を自動付与します。
+
+- **Secrets Manager (`secret(...)`)**:
+  - アクション: `secretsmanager:GetSecretValue` のみ
+  - リソース: 指定されたシークレット ARN、または `arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:<name>-??????`（`Fn::Sub`）
+- **SSM Parameter Store (`parameter(...)` / `secure_parameter(...)`)**:
+  - アクション: `ssm:GetParameter` のみ
+  - リソース: 指定されたパラメータ ARN、または `arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/<path>`（`Fn::Sub`）
+- **カスタマーマネージド KMS キー (`kms_key:` / `kms_key_id:` 指定時)**:
+  - アクション: `kms:Decrypt` のみ（対象 KMS キー ARN / エイリアス ARN に限定）
+- ワイルドカードアクションやグローバル `*` リソースは一切生成されないため、本番ポリシーパック（`deny_wildcard_actions`）および組織 SCP ガードレールに完全準拠します。
+
 ## 認証情報 (Credentials)
 
 Veltrunode は、標準の AWS SDK 資格情報チェーン（Credential Chain）を使用します。ツール自体が認証情報を収集したり、プロキシしたりすることはありません。リソースの変更操作（`deploy` 等）を行う前に、呼び出し元の AWS アカウントおよびリージョンが正しいかを事前検証（`AccountRegionGuard`）します。

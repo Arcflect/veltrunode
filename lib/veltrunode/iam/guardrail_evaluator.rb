@@ -316,34 +316,42 @@ module Veltrunode
         )
 
         Array(application.functions).each do |fn|
-          Array(fn.iam_capabilities).each do |cap|
-            statements = expander.expand(cap)
-            statements.each do |stmt|
-              Array(stmt['Action']).each do |act|
-                matched_deny = @policy.denied_actions.find do |deny_pat|
-                  SdkActionCatalog.action_matches?(deny_pat, act) || SdkActionCatalog.action_matches?(act, deny_pat)
-                end
-                next unless matched_deny
-
-                diagnostics << build_violation(
-                  code: CODE_ACTION,
-                  rule: 'denied_actions',
-                  summary: "IAM action '#{act}' on function '#{fn.logical_name}' is prohibited by organization " \
-                           "guardrail '#{@policy.name}' (matched rule: '#{matched_deny}').",
-                  suggested_action: "Remove prohibited IAM action '#{act}' from function '#{fn.logical_name}' " \
-                                    'permit block.',
-                  evidence: {
-                    'function' => fn.logical_name,
-                    'action' => act.to_s,
-                    'matched_rule' => matched_deny
-                  }
-                )
-              end
+          actions_to_check = collect_function_actions_for_guardrail(fn, expander)
+          actions_to_check.each do |act|
+            matched_deny = @policy.denied_actions.find do |deny_pat|
+              SdkActionCatalog.action_matches?(deny_pat, act) || SdkActionCatalog.action_matches?(act, deny_pat)
             end
-          rescue StandardError
-            next
+            next unless matched_deny
+
+            diagnostics << build_violation(
+              code: CODE_ACTION,
+              rule: 'denied_actions',
+              summary: "IAM action '#{act}' on function '#{fn.logical_name}' is prohibited by organization " \
+                       "guardrail '#{@policy.name}' (matched rule: '#{matched_deny}').",
+              suggested_action: "Remove prohibited IAM action '#{act}' from function '#{fn.logical_name}' " \
+                                'permit block or dynamic secret/parameter references.',
+              evidence: {
+                'function' => fn.logical_name,
+                'action' => act.to_s,
+                'matched_rule' => matched_deny
+              }
+            )
           end
         end
+      end
+
+      def collect_function_actions_for_guardrail(fn, expander)
+        actions = []
+        Array(fn.iam_capabilities).each do |cap|
+          statements = expander.expand(cap)
+          statements.each { |stmt| actions.concat(Array(stmt['Action']).map(&:to_s)) }
+        rescue StandardError
+          next
+        end
+        if fn.respond_to?(:dynamic_references?) && fn.dynamic_references?
+          fn.dynamic_references.each { |ref| actions.concat(Array(ref.required_iam_actions).map(&:to_s)) }
+        end
+        actions.uniq
       end
 
       def evaluate_allowed_runtimes(application, diagnostics)

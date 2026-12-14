@@ -222,6 +222,10 @@ module Veltrunode
           env = extract_val(fn, :environment)
           fn_info['environment'] = env if present?(env)
 
+          if fn.respond_to?(:dynamic_references?) && fn.dynamic_references?
+            fn_info['dynamic_references'] = fn.dynamic_references.map(&:to_h)
+          end
+
           vpc_ref = extract_val(fn, :vpc_reference)
           fn_info['vpc_reference'] = vpc_ref if present?(vpc_ref)
 
@@ -414,6 +418,7 @@ module Veltrunode
       end
 
       def deep_stringify_keys(obj)
+        return obj.to_cfn_string if obj.respond_to?(:dynamic_reference?) && obj.dynamic_reference?
         return '[FILTERED]' if obj.respond_to?(:secret?) && obj.secret?
         return obj.to_s if obj.respond_to?(:name) && obj.class.name.to_s.end_with?('Reference')
 
