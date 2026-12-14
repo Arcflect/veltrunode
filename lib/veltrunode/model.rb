@@ -35,6 +35,7 @@ require_relative 'model/function_alias'
 require_relative 'model/blue_green'
 require_relative 'model/deploy_hooks'
 require_relative 'model/cross_stack_ref'
+require_relative 'model/dynamic_reference'
 require_relative 'model/stack'
 require_relative 'model/rollback_notification'
 

@@ -343,7 +343,8 @@ module Veltrunode
                      tracing_default: nil, insights_default: nil, async_invoke_default: nil, alarms_default: nil,
                      event_sources_default: nil, function_url_default: nil, mounts_default: nil, image_default: nil,
                      custom_runtime_default: nil, node_bundle_default: nil, deployment_preference_default: nil,
-                     aliases_default: nil, versioning_default: nil, infer_permissions_default: nil)
+                     aliases_default: nil, versioning_default: nil, infer_permissions_default: nil,
+                     environment_default: nil)
         super()
         @logical_name = logical_name.to_s
         @handler = nil
@@ -353,7 +354,7 @@ module Veltrunode
         @memory = 128
         @timeout = 3
         @ephemeral_storage = 512
-        @environment = {}
+        @environment = environment_default.is_a?(Hash) ? environment_default.dup : {}
         @vpc_reference = nil
         @layers = []
         @mounts = []
@@ -600,12 +601,27 @@ module Veltrunode
         @ephemeral_storage = s.to_i
       end
 
-      def environment(hash)
-        @environment.merge!(hash)
+      def environment(hash = nil, **kwargs)
+        @environment.merge!(hash) if hash.is_a?(Hash)
+        @environment.merge!(kwargs) unless kwargs.empty?
       end
 
-      def env_vars(hash)
-        environment(hash)
+      def env_vars(hash = nil, **)
+        environment(hash, **)
+      end
+
+      # Hash / キーワード引数で Lambda 環境変数を設定する形式と、
+      # 従来のホスト環境変数読取 env('VAR', secret: true) の双方を後方互換にサポートします。
+      def env(name_or_hash = nil, **kwargs)
+        if name_or_hash.is_a?(Hash)
+          environment(name_or_hash, **kwargs)
+        elsif name_or_hash.nil?
+          environment(**kwargs) unless kwargs.empty?
+        elsif kwargs.empty? || kwargs.keys == [:secret]
+          super(name_or_hash, secret: kwargs[:secret] || false)
+        else
+          environment(**kwargs)
+        end
       end
 
       def attach_layer(layer_name)
