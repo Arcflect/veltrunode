@@ -149,6 +149,11 @@ module Veltrunode
           # ケーパビリティおよびソースコード推論から展開されたIAMポリシー
           append_capability_and_inferred_statements(statements, fn_name)
 
+          # 環境変数等の動的参照 (secret / parameter) に対する最小限の読み取り権限を自動付与
+          if target.respond_to?(:dynamic_references?) && target.dynamic_references?
+            statements.concat(build_dynamic_reference_statements(target.dynamic_references))
+          end
+
           # EFSマウント時: elasticfilesystem:ClientMount, ClientWrite 権限および KMS 暗号化キー利用権限を追加
           mounts = extract_val(target, :mounts) || []
           if mounts && !mounts.empty?
@@ -727,6 +732,61 @@ module Veltrunode
           end
 
           { 'Fn::Sub' => "arn:${AWS::Partition}:kms:${AWS::Region}:${AWS::AccountId}:key/#{kms_str}" }
+        end
+
+        def build_dynamic_reference_statements(dynamic_refs)
+          stmts = []
+          secret_arns = []
+          ssm_arns = []
+          kms_arns = []
+
+          Array(dynamic_refs).each do |ref|
+            next unless ref.respond_to?(:dynamic_reference?) && ref.dynamic_reference?
+
+            if ref.secrets_manager?
+              secret_arns << ref.iam_resource_arn
+            elsif ref.ssm?
+              ssm_arns << ref.iam_resource_arn
+            end
+
+            if ref.respond_to?(:kms_key_id) && ref.kms_key_id
+              kms_arn = format_kms_key_arn_or_ref(ref.kms_key_id)
+              kms_arns << kms_arn if kms_arn
+            end
+          end
+
+          secret_arns = deduplicate_and_sort_resources(secret_arns)
+          unless secret_arns.empty?
+            stmts << {
+              'Effect' => 'Allow',
+              'Action' => ['secretsmanager:GetSecretValue'],
+              'Resource' => secret_arns
+            }
+          end
+
+          ssm_arns = deduplicate_and_sort_resources(ssm_arns)
+          unless ssm_arns.empty?
+            stmts << {
+              'Effect' => 'Allow',
+              'Action' => ['ssm:GetParameter'],
+              'Resource' => ssm_arns
+            }
+          end
+
+          kms_arns = deduplicate_and_sort_resources(kms_arns)
+          unless kms_arns.empty?
+            stmts << {
+              'Effect' => 'Allow',
+              'Action' => ['kms:Decrypt'],
+              'Resource' => kms_arns
+            }
+          end
+
+          stmts
+        end
+
+        def deduplicate_and_sort_resources(resources)
+          resources.compact.uniq.sort_by(&:to_s)
         end
 
         def append_capability_and_inferred_statements(statements, fn_name)

@@ -887,6 +887,45 @@ end
 - `VELTRUNODE_DEPLOY_STATUS`: デプロイステータス（`deploying` / `succeeded` / `failed`）
 - `VELTRUNODE_FAILURE_REASON` / `VELTRUNODE_FAILED_STEP` / `VELTRUNODE_ROLLBACK_PERFORMED`: 失敗理由・失敗ステップ・ロールバック実施有無（`on_failure` 時）
 
+## シークレットおよびパラメータの動的参照 (`secret` / `parameter`)
+
+API キーやデータベースパスワード等の機密情報をソースコードや CloudFormation テンプレートへ直接埋め込まず、AWS Secrets Manager や SSM Parameter Store から安全に取得するための DSL ヘルパー `secret(...)` / `parameter(...)` / `secure_parameter(...)` を提供します。
+
+```ruby
+Veltrunode.application "secure-api" do
+  aws region: "ap-northeast-1", account: "123456789012"
+  stage :prod
+
+  defaults do
+    logs retention_days: 30
+    env SHARED_ENDPOINT: parameter("/app/shared/endpoint")
+  end
+
+  # function の env: キーワード引数またはブロック内 env / environment で指定可能
+  function :api, env: {
+    DB_PASS: secret("/app/db/password"),
+    DB_USER: secret("/app/db/credentials", key: "username", version_stage: "AWSCURRENT"),
+    API_TOKEN: parameter("/app/api/token", secure: true, version: 1, kms_key: "alias/app-secrets")
+  } do
+    handler "functions/api.handler"
+    runtime "ruby3.3"
+    env FEATURE_FLAG: parameter("/app/feature/new_ui")
+  end
+end
+```
+
+### 動的参照ヘルパー仕様
+
+| ヘルパー | 展開される CloudFormation 動的参照 | 自動付与される最小 IAM 権限 |
+| :--- | :--- | :--- |
+| `secret(id)` | `{{resolve:secretsmanager:<id>}}` | `secretsmanager:GetSecretValue`（対象シークレット ARN のみ） |
+| `secret(id, key:, version_stage:, version_id:)` | `{{resolve:secretsmanager:<id>:SecretString:<key>:<stage>:<ver>}}` | `secretsmanager:GetSecretValue`（対象シークレット ARN のみ） |
+| `parameter(name, version:)` | `{{resolve:ssm:<name>}}` / `{{resolve:ssm:<name>:<version>}}` | `ssm:GetParameter`（対象パラメータ ARN のみ） |
+| `parameter(name, secure: true)` / `secure_parameter(name)` | `{{resolve:ssm-secure:<name>}}` | `ssm:GetParameter`（対象パラメータ ARN のみ） |
+| `kms_key:` / `kms_key_id:` 指定時（任意） | 上記と同様 | 上記に加え `kms:Decrypt`（対象 KMS キー ARN のみ） |
+
+> 従来のホスト環境変数読み取り `env("VAR_NAME", secret: true)`（`SecretValue`）は引き続き互換サポートされており、生の機密値がテンプレートへ埋め込まれるのを防ぎます。
+
 ## エスケープハッチ (Escape Hatch)
 
 初期フェーズ以降に、管理された `cloudformation_patch` 機能が導入される予定です（設計方針の詳細は [ADR-0003](adr/0003-cloudformation-patch-escape-hatch.md) を参照）。これは、既存の論理リソースをターゲットにし、スキーマ検証およびセキュリティポリシー検証を通過する必要があります。テンプレート全体の任意の置き換えはサポートされません。

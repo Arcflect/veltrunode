@@ -30,6 +30,7 @@ module Veltrunode
         timeout: 3,
         ephemeral_storage: 512,
         environment: {},
+        env: nil,
         vpc_reference: nil,
         layers: [],
         mounts: [],
@@ -109,7 +110,10 @@ module Veltrunode
         @memory = memory.to_i
         @timeout = timeout.to_i
         @ephemeral_storage = ephemeral_storage.to_i
-        @environment = freeze_hash(environment)
+        merged_env = {}
+        merged_env.merge!(env) if env.is_a?(Hash)
+        merged_env.merge!(environment) if environment.is_a?(Hash)
+        @environment = freeze_hash(merged_env)
         @vpc_reference = freeze_value(vpc_reference)
         @layers = freeze_array(layers)
         @mounts = normalize_mounts_list(mounts, efs_mounts, efs_mount, mount)
@@ -245,6 +249,14 @@ module Veltrunode
 
       def infer_permissions_mode
         @infer_permissions&.fetch('mode', nil)
+      end
+
+      def dynamic_references
+        @environment.values.select { |v| v.respond_to?(:dynamic_reference?) && v.dynamic_reference? }
+      end
+
+      def dynamic_references?
+        !dynamic_references.empty?
       end
 
       def auto_publish_version?

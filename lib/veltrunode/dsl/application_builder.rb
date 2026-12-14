@@ -116,6 +116,11 @@ module Veltrunode
         unless defaults_builder.infer_permissions_config.nil?
           @runtime_defaults[:infer_permissions] = defaults_builder.infer_permissions_config
         end
+        unless defaults_builder.environment_config.empty?
+          @runtime_defaults[:environment] = (@runtime_defaults[:environment] || {}).merge(
+            defaults_builder.environment_config
+          )
+        end
         @tags.merge!(defaults_builder.tags_config)
       end
 
@@ -192,7 +197,7 @@ module Veltrunode
                    entry: nil, bundle: nil, esbuild: nil, bun: nil, sourcemap: nil, source_map: nil,
                    minify: nil, external: nil, deployment_preference: nil,
                    aliases: nil, alias_name: nil, auto_publish_alias: nil, versioning: nil,
-                   infer_permissions: nil, least_privilege: nil, **, &)
+                   infer_permissions: nil, least_privilege: nil, env: nil, environment: nil, **, &)
         alarms_cfg = alarms.nil? ? @runtime_defaults[:alarms] : alarms
         fn_url_cfg = function_url.nil? ? @runtime_defaults[:function_url] : function_url
         deploy_pref_cfg = if deployment_preference.nil?
@@ -204,6 +209,10 @@ module Veltrunode
         versioning_cfg = versioning.nil? ? @runtime_defaults[:versioning] : versioning
         infer_arg = infer_permissions.nil? ? least_privilege : infer_permissions
         infer_perm_cfg = infer_arg.nil? ? @runtime_defaults[:infer_permissions] : infer_arg
+        env_cfg = {}
+        env_cfg.merge!(@runtime_defaults[:environment]) if @runtime_defaults[:environment].is_a?(Hash)
+        env_cfg.merge!(env) if env.is_a?(Hash)
+        env_cfg.merge!(environment) if environment.is_a?(Hash)
         img_cfg = image.nil? ? container_image : image
         custom_rt_cfg = resolve_custom_runtime_arg(
           custom_runtime: custom_runtime,
@@ -253,7 +262,8 @@ module Veltrunode
           deployment_preference_default: deploy_pref_cfg,
           aliases_default: aliases_cfg,
           versioning_default: versioning_cfg,
-          infer_permissions_default: infer_perm_cfg
+          infer_permissions_default: infer_perm_cfg,
+          environment_default: env_cfg.empty? ? nil : env_cfg
         )
         builder.instance_eval(&) if block_given?
         @function_builders << builder
@@ -769,7 +779,7 @@ module Veltrunode
     class DefaultsBuilder < BaseBuilder
       attr_reader :logs_config, :tags_config, :tracing_config, :insights_config, :async_invoke_config, :alarms_config,
                   :event_sources_config, :function_url_config, :architecture_config, :deployment_preference_config,
-                  :infer_permissions_config
+                  :infer_permissions_config, :environment_config
 
       def initialize
         super
@@ -784,6 +794,7 @@ module Veltrunode
         @architecture_config = nil
         @deployment_preference_config = nil
         @infer_permissions_config = nil
+        @environment_config = {}
       end
 
       def architecture(arch)
@@ -1002,6 +1013,24 @@ module Veltrunode
                                     end
       end
       alias least_privilege infer_permissions
+
+      def environment(hash = nil, **kwargs)
+        @environment_config.merge!(hash) if hash.is_a?(Hash)
+        @environment_config.merge!(kwargs) unless kwargs.empty?
+      end
+      alias env_vars environment
+
+      def env(name_or_hash = nil, **kwargs)
+        if name_or_hash.is_a?(Hash)
+          environment(name_or_hash, **kwargs)
+        elsif name_or_hash.nil?
+          environment(**kwargs) unless kwargs.empty?
+        elsif kwargs.empty? || kwargs.keys == [:secret]
+          super(name_or_hash, secret: kwargs[:secret] || false)
+        else
+          environment(**kwargs)
+        end
+      end
     end
 
     class GuardrailsBlockBuilder < BaseBuilder

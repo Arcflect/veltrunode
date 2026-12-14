@@ -212,6 +212,7 @@ module Veltrunode
         )
 
         granted_actions = collect_granted_actions(function)
+        auto_ref_actions = collect_dynamic_reference_actions(function)
 
         # 解析対象ファイルが 0 件の場合（未存在・コンテナイメージ等）は差分診断を行わない
         if analysis.analyzed_files.empty?
@@ -228,7 +229,11 @@ module Veltrunode
 
         auto_applied = respect_auto_infer && infer_cfg[:enabled] && infer_cfg[:mode] != 'warn_only'
 
-        missing_actions = compute_missing_actions(inferred_actions, granted_actions, auto_applied: auto_applied)
+        missing_actions = compute_missing_actions(
+          inferred_actions,
+          granted_actions + auto_ref_actions,
+          auto_applied: auto_applied
+        )
         wildcard_actions = granted_actions.select { |a| SdkActionCatalog.wildcard_action?(a) }
         excessive_actions = compute_excessive_actions(
           inferred_actions,
@@ -326,26 +331,34 @@ module Veltrunode
       end
 
       def collect_granted_actions(function)
-        return [] unless function.respond_to?(:iam_capabilities)
-
-        caps = Array(function.iam_capabilities)
-        return [] if caps.empty?
-
-        expander = Model::CapabilityExpander.new(
-          stage: 'dev',
-          region: @region || 'ap-northeast-1',
-          account: @account
-        )
-
         actions = []
-        caps.each do |cap|
-          stmts = expander.expand(cap)
-          stmts.each { |stmt| actions.concat(Array(stmt['Action']).map(&:to_s)) }
-        rescue StandardError
-          # 不正なケーパビリティは既存バリデーションに委譲し、ここでは安全にスキップ
-          next
+
+        if function.respond_to?(:iam_capabilities)
+          caps = Array(function.iam_capabilities)
+          unless caps.empty?
+            expander = Model::CapabilityExpander.new(
+              stage: 'dev',
+              region: @region || 'ap-northeast-1',
+              account: @account
+            )
+
+            caps.each do |cap|
+              stmts = expander.expand(cap)
+              stmts.each { |stmt| actions.concat(Array(stmt['Action']).map(&:to_s)) }
+            rescue StandardError
+              # 不正なケーパビリティは既存バリデーションに委譲し、ここでは安全にスキップ
+              next
+            end
+          end
         end
+
         actions.uniq.sort
+      end
+
+      def collect_dynamic_reference_actions(function)
+        return [] unless function.respond_to?(:dynamic_references?) && function.dynamic_references?
+
+        function.dynamic_references.flat_map { |ref| Array(ref.required_iam_actions).map(&:to_s) }.uniq.sort
       end
 
       def compute_missing_actions(inferred_actions, granted_actions, auto_applied:)
