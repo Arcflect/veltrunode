@@ -510,9 +510,12 @@ module Veltrunode
 
             # Lambda Function with Graph-aware DependsOn
             depends_on = resolve_function_dependencies(fn, local_layer_names, mount_map)
+            vpc_nodes = extract_collection(:vpcs)
+            fn_ctx = context.merge(security_groups: sg_nodes)
+            fn_ctx = fn_ctx.merge(vpcs: vpc_nodes) unless vpc_nodes.empty?
             fn_res = FunctionCompiler.compile(
               fn,
-              context: context.merge(security_groups: sg_nodes),
+              context: fn_ctx,
               depends_on: depends_on,
               layer_map: layer_ref_map,
               mount_map: mount_map

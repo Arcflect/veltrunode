@@ -192,6 +192,8 @@ module Veltrunode
         end
 
         def format_vpc_config(vpc_ref)
+          vpc_ref = resolve_named_vpc_helper(vpc_ref)
+
           unless vpc_ref.is_a?(Hash)
             str = vpc_ref.to_s
             if (vpc_ref.is_a?(String) || vpc_ref.is_a?(Symbol)) && str.start_with?('vpc-')
@@ -228,6 +230,18 @@ module Veltrunode
           end
           cfg['SubnetIds'] = format_subnet_ids(sub_ids) if sub_ids
           cfg
+        end
+
+        def resolve_named_vpc_helper(vpc_ref)
+          return vpc_ref if vpc_ref.is_a?(Hash)
+          return vpc_ref unless vpc_ref.is_a?(Symbol) || vpc_ref.is_a?(String)
+
+          ref_name = vpc_ref.to_s.strip
+          return vpc_ref if ref_name.empty? || ref_name.start_with?('vpc-')
+
+          vpcs = Array(context['vpcs'] || context[:vpcs])
+          found = vpcs.find { |v| v.respond_to?(:name) && v.name.to_s == ref_name }
+          found ? found.to_vpc_reference_hash : vpc_ref
         end
 
         def infer_vpc_config_from_mounts

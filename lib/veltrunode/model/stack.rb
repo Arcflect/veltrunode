@@ -141,6 +141,7 @@ module Veltrunode
           rules: @rules,
           mounts: @mounts,
           security_groups: @security_groups,
+          vpcs: parent_app.vpcs,
           policies: merged_policies,
           tags: merged_tags,
           dashboard: @dashboard,
