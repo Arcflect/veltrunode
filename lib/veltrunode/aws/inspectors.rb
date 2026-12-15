@@ -5,6 +5,7 @@ require_relative 'inspectors/efs_inspector'
 require_relative 'inspectors/efs_quota_inspector'
 require_relative 'inspectors/layer_inspector'
 require_relative 'inspectors/layer_tree_inspector'
+require_relative 'inspectors/vpc_inspector'
 
 module Veltrunode
   module AWS
