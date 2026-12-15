@@ -15,6 +15,7 @@ module Veltrunode
                   :rules,
                   :mounts,
                   :security_groups,
+                  :vpcs,
                   :policies,
                   :tags,
                   :cache_config,
@@ -49,6 +50,7 @@ module Veltrunode
         rules: [],
         mounts: [],
         security_groups: [],
+        vpcs: [],
         policies: [],
         tags: {},
         dashboard: nil,
@@ -87,6 +89,7 @@ module Veltrunode
         @security_groups = (Array(security_groups) + mount_sgs).uniq do |sg|
           sg.respond_to?(:symbolic_name) ? sg.symbolic_name.to_s : sg.to_s
         end.freeze
+        @vpcs = normalize_collection_with_lookup(vpcs, :name).freeze
         @policies = policies.dup.freeze
         @tags = tags.dup.freeze
         @cache_config = freeze_value(cache || cache_config || {})
@@ -151,6 +154,7 @@ module Veltrunode
           rules: @rules,
           mounts: @mounts,
           security_groups: @security_groups,
+          vpcs: @vpcs,
           policies: @policies,
           tags: merged_tags,
           dashboard: @dashboard,

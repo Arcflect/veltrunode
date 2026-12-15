@@ -12,6 +12,7 @@ require_relative 'rest_api_builder'
 require_relative 'blue_green_builder'
 require_relative 'hooks_builder'
 require_relative 'rollback_notification_builder'
+require_relative 'vpc_helper_builder'
 require_relative '../model/application'
 require_relative '../model/stage_policy'
 require_relative '../iam/guardrail_policy'
@@ -34,6 +35,7 @@ module Veltrunode
         @rule_builders = []
         @efs_mount_builders = []
         @security_group_builders = []
+        @vpc_builders = []
         @policies = []
         @tags = {}
         @dashboard_builder = nil
@@ -174,6 +176,19 @@ module Veltrunode
       end
       alias efs_security_groups security_group_helper
       alias efs_security_group security_group_helper
+
+      def vpc(name = :default, **, &)
+        builder = if name.is_a?(Hash)
+                    VpcHelperBuilder.new(:default, **name)
+                  else
+                    VpcHelperBuilder.new(name, **)
+                  end
+        builder.instance_eval(&) if block_given?
+        @vpc_builders << builder
+        builder
+      end
+      alias vpc_helper vpc
+      alias network vpc
 
       def efs_alarms(name, **, &)
         target_name = name.to_s
@@ -547,6 +562,7 @@ module Veltrunode
           rules: rules,
           mounts: mounts,
           security_groups: all_sgs,
+          vpcs: @vpc_builders.map(&:build),
           policies: @policies,
           tags: @tags,
           dashboard: @dashboard_builder&.build,

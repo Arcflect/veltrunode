@@ -224,8 +224,45 @@ module Veltrunode
 
         validate_efs_replication_invariants(diagnostics)
         validate_blue_green_invariants(diagnostics)
+        validate_vpc_helper_invariants(diagnostics)
 
         diagnostics
+      end
+
+      def validate_vpc_helper_invariants(diagnostics)
+        vpcs = application.respond_to?(:vpcs) ? Array(application.vpcs) : []
+        vpc_names = vpcs.map { |v| v.name.to_s }
+
+        Array(application.functions).each do |fn|
+          ref = fn.respond_to?(:vpc_reference) ? fn.vpc_reference : nil
+          next unless ref.is_a?(Symbol) || (ref.is_a?(String) && !ref.strip.empty? && !ref.start_with?('vpc-'))
+          next if vpc_names.include?(ref.to_s)
+
+          diagnostics << Diagnostics::Diagnostic.new(
+            code: 'VLT-REF-001',
+            severity: :error,
+            summary: "Function '#{fn.logical_name}' references unknown VPC helper '#{ref}'.",
+            suggested_action: "Define `vpc :#{ref} do ... end` in Veltrunodefile " \
+                              'or specify subnet_ids/security_group_ids.',
+            evidence: { 'function' => fn.logical_name, 'missing_vpc_helper' => ref.to_s }
+          )
+        end
+
+        cidr_pattern = %r{\A(?:\d{1,3}\.){3}\d{1,3}/(?:[0-9]|[12][0-9]|3[0-2])\z}
+        vpcs.each do |vpc|
+          cidrs = vpc.peerings.flat_map(&:destination_cidrs) + vpc.transit_gateways.flat_map(&:destination_cidrs)
+          cidrs.each do |cidr|
+            next if cidr_pattern.match?(cidr)
+
+            diagnostics << Diagnostics::Diagnostic.new(
+              code: 'VLT-DSL-VPC-001',
+              severity: :error,
+              summary: "VPC helper '#{vpc.name}' specifies invalid destination CIDR '#{cidr}'.",
+              suggested_action: "Specify a valid IPv4 CIDR block (e.g. '10.20.0.0/16') in vpc :#{vpc.name}.",
+              evidence: { 'vpc' => vpc.name, 'cidr' => cidr }
+            )
+          end
+        end
       end
 
       def validate_blue_green_invariants(diagnostics)

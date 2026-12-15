@@ -86,6 +86,8 @@ module Veltrunode
           execute_efs_quota
         elsif match_command?('efs bench')
           execute_efs_bench
+        elsif match_command?('vpc verify') || match_command?('vpc check')
+          execute_vpc_verify
         elsif match_command?('layer inspect')
           execute_layer_inspect
         elsif match_command?('layer tree')
@@ -2424,6 +2426,73 @@ module Veltrunode
         $stdout.puts ''
       end
 
+      def execute_vpc_verify
+        @current_command = 'vpc verify'
+        app = load_application!
+        name = @argv.reject { |arg| arg.start_with?('-') }.first
+
+        report = Veltrunode::AWS::Inspectors::VpcInspector.inspect(
+          app,
+          target_name: name,
+          aws_region: @options[:region]
+        )
+
+        if @options[:format] == :json
+          status_str = report.success? ? 'success' : 'error'
+          output_json(command: 'vpc verify', status: status_str, diagnostics: report.diagnostics, data: report.to_h)
+        else
+          print_vpc_verify_text_report(report)
+        end
+
+        report.success? ? EXIT_SUCCESS : EXIT_VALIDATION_FAILED
+      end
+
+      def print_vpc_verify_text_report(report)
+        $stdout.puts '=' * 80
+        $stdout.puts '  Veltrunode VPC & PrivateLink Verification Report'
+        $stdout.puts '=' * 80
+        $stdout.puts "Target:              #{report.target_name}"
+        $stdout.puts "Function:            #{report.function_name || '(none)'}"
+        $stdout.puts "VPC ID:              #{report.vpc_id || '(unknown)'}"
+        subnets_str = report.subnet_ids.empty? ? '(none)' : report.subnet_ids.join(', ')
+        $stdout.puts "Subnets:             #{subnets_str}"
+        $stdout.puts "Overall Confidence:  #{report.overall_confidence}"
+        $stdout.puts "\nChecks:"
+
+        report.checks.each do |check|
+          tag = case check.status
+                when :passed then '[PASSED]'
+                when :warning then '[WARNING]'
+                when :failed then '[FAILED]'
+                else '[SKIPPED]'
+                end
+          $stdout.puts "  #{tag.ljust(9)} #{format_check_name(check.name)} (confidence: #{check.confidence})"
+          $stdout.puts "            - #{check.summary}"
+
+          next unless check.diagnostic
+
+          diag = check.diagnostic
+          $stdout.puts "            - #{diag.code}: #{diag.summary}"
+          $stdout.puts "              Suggested action: #{diag.suggested_action}"
+        end
+
+        unattached_diags = report.diagnostics - report.checks.map(&:diagnostic).compact
+        unless unattached_diags.empty?
+          $stdout.puts "\nDiagnostics:"
+          unattached_diags.each do |diag|
+            prefix = diag.severity == :error ? '[ERROR]' : '[WARN]'
+            $stdout.puts "  #{prefix} #{diag.code}: #{diag.summary}"
+            $stdout.puts "         Suggested action: #{diag.suggested_action}"
+          end
+        end
+
+        $stdout.puts "\nDiagnostic Limitations:"
+        report.limitations.each do |lim|
+          $stdout.puts "  - #{lim}"
+        end
+        $stdout.puts '=' * 80
+      end
+
       def execute_guardrails_check
         application = load_application!
         source_dir = @options[:file] ? File.dirname(File.expand_path(@options[:file])) : Dir.pwd
@@ -2575,6 +2644,7 @@ module Veltrunode
             efs verify NAME            # Verify EFS access and configuration
             efs quota [NAME]           # Display EFS storage breakdown (Standard / IA) and regional quotas
             efs bench NAME             # Run EFS 4KB random and 1MB sequential I/O benchmark via Lambda
+            vpc verify [NAME]          # Verify VPC route tables, endpoints (S3/ECR/Logs), peering, TGW, and private DNS
             layer inspect NAME         # Inspect Lambda Layer version
             layer tree [NAME]          # Display ASCII dependency tree of functions, layers, and gems
             layer prune NAME           # Prune old Lambda Layer versions
@@ -2604,6 +2674,8 @@ module Veltrunode
               description: 'Display EFS storage breakdown (Standard / IA) and regional quotas' },
             { name: 'efs bench NAME',
               description: 'Run EFS 4KB random and 1MB sequential I/O benchmark via Lambda' },
+            { name: 'vpc verify [NAME]',
+              description: 'Verify VPC route tables, endpoints (S3/ECR/Logs), peering, TGW, and private DNS' },
             { name: 'layer inspect NAME', description: 'Inspect Lambda Layer version' },
             { name: 'layer tree [NAME]',
               description: 'Display ASCII dependency tree of functions, layers, and gems' },

@@ -682,6 +682,7 @@ module Veltrunode
       def vpc_reference(ref)
         @vpc_reference = ref
       end
+      alias vpc vpc_reference
 
       def concurrency(c)
         @concurrency = c

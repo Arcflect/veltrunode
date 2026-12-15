@@ -325,6 +325,67 @@ EFS マウント定義（`efs_mount` / `managed_access_point`）で顧客管理�
   - アクション: `kms:Decrypt` のみ（対象 KMS キー ARN / エイリアス ARN に限定）
 - ワイルドカードアクションやグローバル `*` リソースは一切生成されないため、本番ポリシーパック（`deny_wildcard_actions`）および組織 SCP ガードレールに完全準拠します。
 
+## VPC ネットワーク・PrivateLink・ピアリング・プライベート DNS 検証 (VPC Networking & PrivateLink Verification)
+
+社内ネットワークや別 VPC の RDS / EFS へ接続する Lambda 関数のルーティング・VPC エンドポイント・DNS 設定の誤りをデプロイ前に検知するため、`vpc` ヘルパー DSL および読み取り専用検証コマンド `veltrunode vpc verify`（`Veltrunode::AWS::Inspectors::VpcInspector`）を提供します。
+
+### 1. `vpc` ヘルパー DSL での宣言
+
+```ruby
+Veltrunode.application 'corp-rds-api' do
+  aws region: 'ap-northeast-1', account: '123456789012'
+  stage :prod
+
+  vpc :corp_network do
+    vpc_id 'vpc-0123456789abcdef0'
+    subnets 'subnet-aaa111', 'subnet-bbb222'
+    security_groups 'sg-0123456789abcdef0'
+
+    # 必須 VPC エンドポイント（省略時は S3, ECR [ecr.api / ecr.dkr], CloudWatch Logs を自動検証）
+    endpoints :s3, :ecr, :logs, :secretsmanager
+
+    # VPC ピアリング（別 VPC への経路・DNS 解決オプション検証）
+    peering 'pcx-0123456789abcdef0',
+            destination_cidr: '10.20.0.0/16',
+            dns_resolution: true
+
+    # Transit Gateway（社内ネットワーク等へのアタッチメントおよび経路検証）
+    transit_gateway 'tgw-0123456789abcdef0',
+                    destination_cidrs: ['10.30.0.0/16']
+
+    # プライベート DNS（VPC DNS 属性・Private Hosted Zone 関連付け・ホスト名解決検証）
+    private_dns enable_dns_support: true,
+                enable_dns_hostnames: true,
+                hosted_zones: ['internal.corp.local'],
+                hostnames: ['rds-primary.internal.corp.local']
+  end
+
+  function :api do
+    handler 'functions/api.handler'
+    runtime 'ruby3.3'
+    vpc :corp_network
+  end
+end
+```
+
+### 2. `veltrunode vpc verify` による検証項目
+
+```bash
+# VPC ルートテーブル・PrivateLink・ピアリング・TGW・プライベート DNS を一括検証
+veltrunode vpc verify corp_network
+
+# JSON 出力で CI チェックへ統合
+veltrunode vpc verify --format json
+```
+
+| 検証項目 | 検査内容 | 主な診断コード |
+| :--- | :--- | :--- |
+| **サブネット・VPC 整合性** | 全サブネットの `available` 状態、同一 VPC 所属、マルチ AZ 構成の確認 | `VLT-AWS-VPC-SUBNET`, `VLT-AWS-VPC-SINGLE-AZ` |
+| **ルートテーブル整合性** | アクティブなローカルルート、ブラックホールルート不在、パブリック IGW 直結（`0.0.0.0/0 -> igw-*`）の防止、サブネット間ルーティング対称性 | `VLT-AWS-VPC-ROUTE-BLACKHOLE`, `VLT-AWS-VPC-ROUTE-IGW`, `VLT-AWS-VPC-ROUTE-MISMATCH` |
+| **Peering / Transit Gateway** | ピアリング `active` 状態・リモート DNS 解決、TGW アタッチメント `available` 状態、全 Lambda サブネットの宛先 CIDR 経路 | `VLT-AWS-VPC-PEERING`, `VLT-AWS-VPC-TGW` |
+| **VPC エンドポイント** | S3（Gateway）、ECR（`ecr.api` / `ecr.dkr`）、CloudWatch Logs（`logs`）等の `available` 状態、Gateway ルートテーブル紐付け、Interface Private DNS 有効化 | `VLT-AWS-VPC-ENDPOINT-MISSING`, `VLT-AWS-VPC-ENDPOINT-ROUTE`, `VLT-AWS-VPC-ENDPOINT-DNS` |
+| **プライベート DNS** | VPC `enableDnsSupport` / `enableDnsHostnames`、Route 53 Private Hosted Zone の VPC 関連付け、対象ホスト名の A/AAAA/CNAME 解決可否 | `VLT-AWS-VPC-DNS-ATTRIBUTE`, `VLT-AWS-VPC-DNS-ZONE`, `VLT-AWS-VPC-DNS-RESOLVE` |
+
 ## 認証情報 (Credentials)
 
 Veltrunode は、標準の AWS SDK 資格情報チェーン（Credential Chain）を使用します。ツール自体が認証情報を収集したり、プロキシしたりすることはありません。リソースの変更操作（`deploy` 等）を行う前に、呼び出し元の AWS アカウントおよびリージョンが正しいかを事前検証（`AccountRegionGuard`）します。
