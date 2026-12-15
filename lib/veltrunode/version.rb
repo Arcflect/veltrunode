@@ -1,5 +1,5 @@
 # frozen_string_literal: true
 
 module Veltrunode
-  VERSION = '0.1.109'
+  VERSION = '0.1.110'
 end
