@@ -10,15 +10,28 @@ module Veltrunode
   class Runner
     class TimeoutError < Veltrunode::Error; end
 
-    def self.run(function, event_data = {}, application: nil, source_dir: nil)
-      new(function, event_data, application: application, source_dir: source_dir).execute
+    def self.run(function, event_data = {}, application: nil, source_dir: nil,
+                 extra_env: nil, efs_local_dirs: nil, reload_files: nil)
+      new(
+        function,
+        event_data,
+        application: application,
+        source_dir: source_dir,
+        extra_env: extra_env,
+        efs_local_dirs: efs_local_dirs,
+        reload_files: reload_files
+      ).execute
     end
 
-    def initialize(function, event_data = {}, application: nil, source_dir: nil)
+    def initialize(function, event_data = {}, application: nil, source_dir: nil,
+                   extra_env: nil, efs_local_dirs: nil, reload_files: nil)
       @function = function
       @event_data = event_data || {}
       @application = application
       @source_dir = source_dir || Dir.pwd
+      @extra_env = extra_env.is_a?(Hash) ? extra_env : {}
+      @efs_local_dirs = efs_local_dirs.is_a?(Hash) ? efs_local_dirs : {}
+      @reload_files = Array(reload_files).compact.map(&:to_s)
     end
 
     def execute
@@ -61,7 +74,7 @@ module Veltrunode
 
     def collect_warnings
       warnings = []
-      if @function.mounts && !@function.mounts.empty?
+      if @function.mounts && !@function.mounts.empty? && @efs_local_dirs.empty?
         warnings << 'EFS mount simulation is skipped in local execution (local limitation).'
       end
       warnings
@@ -112,6 +125,14 @@ module Veltrunode
     def execute_ruby(file_part, method_name, context)
       rb_file = File.expand_path("#{file_part}.rb", @source_dir)
       raise Veltrunode::Error, "Ruby file not found: #{rb_file}" unless File.exist?(rb_file)
+
+      # ホットリロード対象に指定された補助 Ruby ファイルを先に再読み込み
+      @reload_files.each do |rel_or_abs|
+        abs = File.expand_path(rel_or_abs, @source_dir)
+        next unless abs.end_with?('.rb') && File.file?(abs) && abs != rb_file
+
+        load abs
+      end
 
       load rb_file
 
@@ -331,6 +352,12 @@ module Veltrunode
 
           env[k.to_s] = v.nil? ? '' : v.to_s
         end
+      end
+
+      @extra_env.each do |k, v|
+        next if k.nil?
+
+        env[k.to_s] = v.nil? ? '' : v.to_s
       end
 
       env
