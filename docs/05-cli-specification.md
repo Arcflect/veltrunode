@@ -73,6 +73,26 @@ CloudFormation Change Set を作成せずに、現在 AWS にデプロイされ�
 - **制限事項 (Limitations)**:
   - **EFSマウントのシミュレーション**: ローカル実行環境ではEFSマウントのシミュレーションはスキップされます（実行時に警告 `[WARN]` が出力されます）。
 
+### `veltrunode dev`
+ソースコード・`Veltrunodefile`・`.env*` のファイル変更をリアルタイム監視（watch）しながら、ローカル HTTP サーバー（デフォルト: `http://127.0.0.1:3000`）を起動し、エンドポイント経由で即座に最新コードを実行できる開発サーバーを提供します。
+
+- **オプション**:
+  - `--port <num>`, `-p <num>`: リッスンするポート番号（デフォルト: `3000`）
+  - `--host <addr>`: バインドするホストアドレス（デフォルト: `127.0.0.1`）
+  - `--efs-dir <path>`: EFS ローカルエミュレーションのベースディレクトリ（デフォルト: `.veltrunode/efs`）
+  - `--env-file <path>`: 追加で読み込む `.env` ファイルパス（複数指定可）
+  - `--no-watch`: ファイル監視・ホットリロードを無効化
+  - `--file <path>`: カスタム `Veltrunodefile` のパス
+- **自動ルーティング**:
+  - `http_api`（API Gateway HTTP API v2）および `rest_api`（API Gateway REST API v1）の全ルート（パスパラメータ `{id}` / `{proxy+}` 含む）を自動的にローカルエンドポイントへマッピングします。
+  - `function_url` を持つ関数は `/<function_name>`、全関数はダイレクト実行用の `/functions/<function_name>` で呼び出し可能です（API ルート未定義かつ単一関数の場合は `/` にも自動マウント）。
+  - 組み込みの `GET /__veltrunode/status` から登録ルート一覧・リロード回数・EFS マッピング・読み込み済み環境変数ファイルを確認できます。
+- **高速ホットリロード**:
+  - ハンドラーおよび依存ソースファイル（Ruby / Python / Node.js）、`Veltrunodefile`、`.env*` の変更を検知するとサーバーを再起動せずに即座に反映し、レスポンスヘッダ `X-Veltrunode-Reload-Count` を更新します。
+- **EFS ローカルディレクトリおよび環境変数の自動読み込み**:
+  - プロジェクト直下の `.env`, `.env.local`, `.env.<stage>` を自動読み込みし、関数の `environment`（`secret(...)` / `parameter(...)` 動的参照のローカル上書き含む）へ注入します。
+  - `efs_mount` 定義に対してローカルディレクトリ（デフォルト: `.veltrunode/efs/<mount_name>`）を自動生成・読み込みし、`VELTRUNODE_EFS_LOCAL_DIR`, `VELTRUNODE_EFS_DIR_<MOUNT_NAME>`, `VELTRUNODE_EFS_MOUNTS_JSON` として関数へ引き渡します。
+
 ### `veltrunode destroy`
 スタックを削除する前に、削除計画を作成してプレビューを表示します。保護対象ステージでの実行時には、意図的な確認入力を要求します。
 

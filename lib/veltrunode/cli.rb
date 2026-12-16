@@ -5,6 +5,7 @@ require_relative 'build'
 require_relative 'compiler'
 require_relative 'generator'
 require_relative 'runner'
+require_relative 'dev'
 require_relative 'aws'
 require_relative 'iam'
 require_relative 'deploy'
@@ -45,7 +46,11 @@ module Veltrunode
           follow: true,
           period: '24h',
           color: ENV.fetch('NO_COLOR', '').empty?,
-          context_lines: 3
+          context_lines: 3,
+          port: 3000,
+          host: '127.0.0.1',
+          watch: true,
+          env_files: []
         }
         @current_command = nil
       end
@@ -78,6 +83,8 @@ module Veltrunode
           execute_deploy
         elsif match_command?('invoke local')
           execute_invoke_local
+        elsif match_command?('dev')
+          execute_dev
         elsif match_command?('destroy')
           execute_destroy
         elsif match_command?('efs verify')
@@ -455,6 +462,63 @@ module Veltrunode
         elsif (idx = @argv.find_index { |arg| arg.start_with?('--period=') })
           @options[:period] = @argv[idx].split('=', 2)[1]
           @argv.delete_at(idx)
+        end
+
+        # --port / -p オプションの抽出 (Dev Server)
+        %w[--port -p].each do |flag|
+          if (idx = @argv.index(flag))
+            if (val = @argv[idx + 1])
+              @options[:port] = val.to_i
+              @argv.delete_at(idx + 1)
+            end
+            @argv.delete_at(idx)
+          elsif (idx = @argv.find_index { |arg| arg.start_with?("#{flag}=") })
+            @options[:port] = @argv[idx].split('=', 2)[1].to_i
+            @argv.delete_at(idx)
+          end
+        end
+
+        # --host オプションの抽出 (Dev Server)
+        if (idx = @argv.index('--host'))
+          if (val = @argv[idx + 1])
+            @options[:host] = val
+            @argv.delete_at(idx + 1)
+          end
+          @argv.delete_at(idx)
+        elsif (idx = @argv.find_index { |arg| arg.start_with?('--host=') })
+          @options[:host] = @argv[idx].split('=', 2)[1]
+          @argv.delete_at(idx)
+        end
+
+        # --efs-dir オプションの抽出 (Dev Server)
+        if (idx = @argv.index('--efs-dir'))
+          if (val = @argv[idx + 1])
+            @options[:efs_dir] = val
+            @argv.delete_at(idx + 1)
+          end
+          @argv.delete_at(idx)
+        elsif (idx = @argv.find_index { |arg| arg.start_with?('--efs-dir=') })
+          @options[:efs_dir] = @argv[idx].split('=', 2)[1]
+          @argv.delete_at(idx)
+        end
+
+        # --env-file オプションの抽出 (Dev Server)
+        while (idx = @argv.index('--env-file'))
+          if (val = @argv[idx + 1])
+            @options[:env_files] << val
+            @argv.delete_at(idx + 1)
+          end
+          @argv.delete_at(idx)
+        end
+        while (idx = @argv.find_index { |arg| arg.start_with?('--env-file=') })
+          @options[:env_files] << @argv[idx].split('=', 2)[1]
+          @argv.delete_at(idx)
+        end
+
+        # --no-watch フラグの抽出 (Dev Server)
+        if @argv.include?('--no-watch')
+          @options[:watch] = false
+          @argv.delete('--no-watch')
         end
 
         # ヘルプフラグの抽出
@@ -2426,6 +2490,28 @@ module Veltrunode
         $stdout.puts ''
       end
 
+      def execute_dev
+        @current_command = 'dev'
+        application = load_application!
+        file_path = File.expand_path(@options[:file] || 'Veltrunodefile')
+        source_dir = File.dirname(file_path)
+        source_dir = Dir.pwd if source_dir.empty? || source_dir == '.'
+
+        server = Veltrunode::Dev::Server.new(
+          application: application,
+          source_dir: source_dir,
+          file_path: file_path,
+          host: @options[:host] || Veltrunode::Dev::Server::DEFAULT_HOST,
+          port: @options[:port] || Veltrunode::Dev::Server::DEFAULT_PORT,
+          watch: @options[:watch],
+          efs_dir: @options[:efs_dir],
+          env_files: @options[:env_files],
+          output: $stdout
+        )
+        server.start(blocking: true)
+        EXIT_SUCCESS
+      end
+
       def execute_vpc_verify
         @current_command = 'vpc verify'
         app = load_application!
@@ -2630,6 +2716,11 @@ module Veltrunode
             --guardrails <path>      Path to organization SCP/guardrail policy file (YAML/JSON)
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
+            --port, -p <num>         Port number for local dev server (default: 3000)
+            --host <addr>            Bind host address for local dev server (default: 127.0.0.1)
+            --efs-dir <path>         Local directory base path for EFS mount emulation in dev server
+            --env-file <path>        Additional .env file to load in dev server
+            --no-watch               Disable file watching / hot reload in dev server
             --period <duration>      Time period for metrics (e.g. 1h, 24h, 7d, default: 24h)
 
           Commands:
@@ -2640,6 +2731,7 @@ module Veltrunode
             diff [STACK]               # Show colored unified diff between deployed and local template
             deploy                     # Deploy application stack
             invoke local NAME          # Execute Lambda function locally
+            dev                        # Start local HTTP dev server with hot reload (default port: 3000)
             destroy                    # Destroy application stack
             efs verify NAME            # Verify EFS access and configuration
             efs quota [NAME]           # Display EFS storage breakdown (Standard / IA) and regional quotas
@@ -2668,6 +2760,8 @@ module Veltrunode
               description: 'Show colored unified diff between deployed and local template' },
             { name: 'deploy', description: 'Deploy application stack' },
             { name: 'invoke local NAME', description: 'Execute Lambda function locally' },
+            { name: 'dev',
+              description: 'Start local HTTP dev server with hot reload (default port: 3000)' },
             { name: 'destroy', description: 'Destroy application stack' },
             { name: 'efs verify NAME', description: 'Verify EFS access and configuration' },
             { name: 'efs quota [NAME]',
