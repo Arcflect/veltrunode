@@ -390,6 +390,71 @@ veltrunode vpc verify --format json
 
 Veltrunode は、標準の AWS SDK 資格情報チェーン（Credential Chain）を使用します。ツール自体が認証情報を収集したり、プロキシしたりすることはありません。リソースの変更操作（`deploy` 等）を行う前に、呼び出し元の AWS アカウントおよびリージョンが正しいかを事前検証（`AccountRegionGuard`）します。
 
+### CI/CD OIDC 一時クレデンシャル認証とロール生成 (`veltrunode oidc setup`)
+
+永続的な IAM アクセスキー（`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`）を CI シークレットに登録するリスクを排除するため、`veltrunode oidc setup` コマンド（`Veltrunode::IAM::OidcSetup`）により **GitHub Actions** および **GitLab CI** から `sts:AssumeRoleWithWebIdentity` で引き受け可能な IAM Role と OIDC ID プロバイダの CloudFormation テンプレートを生成できます。
+
+#### 1. 基本コマンド例
+
+```bash
+# GitHub Actions 向け OIDC プロバイダ + 最小権限デプロイロールのテンプレートを出力
+veltrunode oidc setup --provider github --repo owner/repo
+
+# ブランチ・Deployment Environment・出力ファイル・アーティファクトバケットを指定
+veltrunode oidc setup \
+  --provider github \
+  --repo owner/repo \
+  --branch main \
+  --environment production \
+  --bucket my-veltrunode-artifacts \
+  --output infra/github-oidc-role.yml
+
+# セルフホスト GitLab CI 向け OIDC ロール生成
+veltrunode oidc setup \
+  --provider gitlab \
+  --repo group/subgroup/project \
+  --gitlab-host gitlab.example.com \
+  --branch main \
+  --output infra/gitlab-oidc-role.yml
+
+# 既存 OIDC ID プロバイダを再利用（AWS::IAM::OIDCProvider を生成しない）
+veltrunode oidc setup \
+  --provider github \
+  --repo owner/repo \
+  --existing-provider-arn arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com
+
+# Pull Request 等の計画確認（plan / diff / drift）専用の読み取り専用ロールを生成
+veltrunode oidc setup --provider github --repo owner/repo --pull-request --read-only
+```
+
+#### 2. 生成される CloudFormation リソースと Trust Policy
+
+- **`OidcIdentityProvider` (`AWS::IAM::OIDCProvider`)**:
+  - GitHub Actions (`https://token.actions.githubusercontent.com`, `ClientIdList: [sts.amazonaws.com]`) または GitLab CI (`https://<gitlab_host>`) の ID プロバイダを定義します。
+  - パラメータ `CreateOidcProvider`（`true` / `false`）および `ExistingOidcProviderArn` により、同一 AWS アカウント内に既存プロバイダがある場合もテンプレートを変更せず再利用可能です（`--no-create-provider` / `--existing-provider-arn` 指定時はリソース定義自体を省略します）。
+- **`CiDeployRole` (`AWS::IAM::Role`) の信頼ポリシー (`AssumeRolePolicyDocument`)**:
+  - `Action: sts:AssumeRoleWithWebIdentity` のみを許可し、`<host>:aud`（Audience）を常に `StringEquals` で厳格検証します。
+  - `<host>:sub`（Subject）は指定されたリポジトリ・ブランチ（デフォルト: `main` のみ）・環境・タグに厳密スコープします（ワイルドカード未含有時は `StringEquals`、パターン含有時は `StringLike`）。セキュリティ保護のため、`*/*` や `owner/*` のようなワイルドカードリポジトリ指定は拒否されます。
+  - GitHub 例: `repo:owner/repo:ref:refs/heads/main`、`repo:owner/repo:environment:production`
+  - GitLab 例: `project_path:group/project:ref_type:branch:ref:main`（`--environment` 指定時は `<host>:environment` 条件も追加）
+
+#### 3. 最小権限デプロイポリシーの構成
+
+生成される IAM Role には、ワイルドカードアクション（`*` や `iam:*`, `s3:*` 等）を一切含まない最小権限ポリシー（`VeltrunodeLeastPrivilegeDeployPolicy`）が付与されます。
+
+| ステートメント | 対象サービス・主なアクション | リソーススコープ |
+| :--- | :--- | :--- |
+| `StsCallerIdentityGuard` | `sts:GetCallerIdentity`（`AccountRegionGuard` によるデプロイ前検証） | `*` |
+| `ArtifactBucketAccess` | `s3:GetObject`, `PutObject`, `DeleteObject`, `ListBucket`, `GetBucketLocation` | `${ArtifactBucket}` および `${ArtifactBucket}/*` |
+| `CloudFormationStackDeployment` | ChangeSet 作成/実行・スタック更新/削除・ドリフト検出・テンプレート取得 | `stack/${StackNamePrefix}*/*` |
+| `CloudFormationTemplateValidation` | `cloudformation:ValidateTemplate` | `*` |
+| `LambdaFunctionAndLayerManagement` | Lambda 関数・Layer・Version・Alias・Function URL・タグ管理 | `function:${StackNamePrefix}*`, `layer:${StackNamePrefix}*` |
+| `IamExecutionRoleManagement` | Lambda/Scheduler 実行ロールの作成・インライン/管理ポリシー管理 | `role/${StackNamePrefix}*` |
+| `IamPassRoleScopedToServices` | `iam:PassRole`（`iam:PassedToService` 条件で `lambda`, `scheduler`, `codedeploy`, `backup` のみに限定） | `role/${StackNamePrefix}*` |
+| `ObservabilityAndSchedulingResources` | CloudWatch Logs/Alarms、EventBridge Scheduler、SQS DLQ 管理 | `/aws/lambda/${StackNamePrefix}*`, `schedule/default/${StackNamePrefix}*` 等 |
+
+`--read-only` を指定した場合は、変更系アクションや `iam:PassRole` を一切含まない検査専用ポリシー（`VeltrunodeReadOnlyInspectPolicy`）が生成されます。また、`--snippet` または `--output` 指定時には、そのままコピーして利用できる GitHub Actions（`aws-actions/configure-aws-credentials@v4` + `id-token: write`）または GitLab CI（`id_tokens: GITLAB_OIDC_TOKEN`）のワークフロースニペットが出力されます。
+
 ### デプロイ前ガード（AWS アカウントおよびリージョン整合性チェック）
 
 誤ったAWS環境への意図しないデプロイを防ぐため、`veltrunode deploy` 実行直前に以下の検証を実施します。
