@@ -50,7 +50,12 @@ module Veltrunode
           port: 3000,
           host: '127.0.0.1',
           watch: true,
-          env_files: []
+          env_files: [],
+          oidc_branches: [],
+          oidc_environments: [],
+          oidc_tags: [],
+          oidc_thumbprints: [],
+          oidc_create_provider: true
         }
         @current_command = nil
       end
@@ -117,6 +122,8 @@ module Veltrunode
           execute_guardrails_check
         elsif match_command?('guardrails init') || match_command?('scp init')
           execute_guardrails_init
+        elsif match_command?('oidc setup') || match_command?('oidc')
+          execute_oidc_setup
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -520,6 +527,8 @@ module Veltrunode
           @options[:watch] = false
           @argv.delete('--no-watch')
         end
+
+        parse_oidc_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -2666,6 +2675,153 @@ module Veltrunode
         $stdout.puts '=' * 80
       end
 
+      def parse_oidc_options!
+        extract_single_option('--provider', :provider)
+        extract_single_option('--repo', :repo)
+        extract_single_option('--role-name', :role_name)
+        extract_single_option('--stack-prefix', :stack_prefix)
+        extract_single_option('--output', :output, aliases: ['-o'])
+        extract_single_option('--existing-provider-arn', :existing_provider_arn)
+        extract_single_option('--gitlab-host', :gitlab_host)
+        extract_single_option('--audience', :audience)
+        extract_single_option('--max-session-duration', :max_session_duration)
+
+        extract_multi_option('--branch', :oidc_branches)
+        extract_multi_option('--environment', :oidc_environments)
+        extract_multi_option('--tag', :oidc_tags)
+        extract_multi_option('--thumbprint', :oidc_thumbprints)
+
+        if @argv.include?('--no-create-provider')
+          @options[:oidc_create_provider] = false
+          @argv.delete('--no-create-provider')
+        end
+
+        if @argv.include?('--pull-request') || @argv.include?('--allow-pr')
+          @options[:oidc_allow_pr] = true
+          @argv.delete('--pull-request')
+          @argv.delete('--allow-pr')
+        end
+
+        if @argv.include?('--read-only') || @argv.include?('--readonly')
+          @options[:oidc_readonly] = true
+          @argv.delete('--read-only')
+          @argv.delete('--readonly')
+        end
+
+        return unless @argv.include?('--snippet')
+
+        @options[:oidc_snippet] = true
+        @argv.delete('--snippet')
+      end
+
+      def extract_single_option(flag, key, aliases: [])
+        ([flag] + aliases).each do |name|
+          if (idx = @argv.index(name))
+            if (val = @argv[idx + 1])
+              @options[key] = val
+              @argv.delete_at(idx + 1)
+            end
+            @argv.delete_at(idx)
+          elsif (idx = @argv.find_index { |arg| arg.start_with?("#{name}=") })
+            @options[key] = @argv[idx].split('=', 2)[1]
+            @argv.delete_at(idx)
+          end
+        end
+      end
+
+      def extract_multi_option(flag, key)
+        while (idx = @argv.index(flag))
+          if (val = @argv[idx + 1])
+            @options[key] << val
+            @argv.delete_at(idx + 1)
+          end
+          @argv.delete_at(idx)
+        end
+        while (idx = @argv.find_index { |arg| arg.start_with?("#{flag}=") })
+          @options[key] << @argv[idx].split('=', 2)[1]
+          @argv.delete_at(idx)
+        end
+      end
+
+      def execute_oidc_setup
+        @current_command = 'oidc setup'
+        app_defaults = load_optional_oidc_app_defaults
+
+        oidc_opts = {
+          provider: @options[:provider],
+          repo: @options[:repo],
+          branches: @options[:oidc_branches],
+          environments: @options[:oidc_environments],
+          tags: @options[:oidc_tags],
+          allow_pull_requests: @options[:oidc_allow_pr] || false,
+          role_name: @options[:role_name],
+          stack_prefix: @options[:stack_prefix] || app_defaults[:stack_prefix],
+          bucket: @options[:bucket] || app_defaults[:bucket],
+          region: @options[:region] || app_defaults[:region],
+          create_provider: @options[:oidc_create_provider],
+          existing_provider_arn: @options[:existing_provider_arn],
+          gitlab_host: @options[:gitlab_host],
+          audience: @options[:audience],
+          thumbprints: @options[:oidc_thumbprints],
+          policy_mode: @options[:oidc_readonly] ? 'readonly' : 'deploy',
+          output_path: @options[:output]
+        }
+        oidc_opts[:max_session_duration] = @options[:max_session_duration] if @options[:max_session_duration]
+
+        result = Veltrunode::IAM::OidcSetup.generate(**oidc_opts)
+
+        if @options[:format] == :json
+          output_json_success(result.to_h)
+        elsif @options[:oidc_snippet]
+          $stdout.puts result.ci_snippet
+        elsif result.output_path
+          output_oidc_setup_summary_text(result)
+        else
+          $stdout.puts result.template_yaml
+        end
+
+        EXIT_SUCCESS
+      rescue ArgumentError => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def load_optional_oidc_app_defaults
+        file_path = @options[:file] || 'Veltrunodefile'
+        return {} unless File.exist?(file_path)
+
+        app = Veltrunode::SettingsLoader.load(file_path: file_path)
+        defaults = {}
+        defaults[:stack_prefix] = app.name if app.respond_to?(:name) && app.name && !app.name.to_s.empty?
+        if app.respond_to?(:artifact_bucket) && app.artifact_bucket && !app.artifact_bucket.to_s.empty?
+          defaults[:bucket] = app.artifact_bucket
+        end
+        defaults[:region] = app.region if app.respond_to?(:region) && app.region && !app.region.to_s.empty?
+        defaults
+      rescue StandardError
+        {}
+      end
+
+      def output_oidc_setup_summary_text(result)
+        cfg = result.config
+        $stdout.puts '=' * 80
+        $stdout.puts "  Veltrunode CI OIDC Role Setup (#{cfg.provider_label})"
+        $stdout.puts '=' * 80
+        $stdout.puts "Template Written:  #{result.output_path}"
+        $stdout.puts "Provider URL:      #{cfg.provider_url}"
+        $stdout.puts "Repository:        #{cfg.repo}"
+        $stdout.puts "Role Name:         #{cfg.role_name}"
+        $stdout.puts "Stack Prefix:      #{cfg.stack_prefix}"
+        $stdout.puts "Policy Mode:       #{cfg.policy_mode}"
+        $stdout.puts "Create Provider:   #{cfg.create_provider?}"
+        $stdout.puts 'Allowed Subjects:'
+        result.subject_claims.each { |claim| $stdout.puts "  - #{claim}" }
+        $stdout.puts ''
+        $stdout.puts 'CI Workflow Snippet:'
+        $stdout.puts '-' * 80
+        $stdout.puts result.ci_snippet
+        $stdout.puts '=' * 80
+      end
+
       # ヘルプ・バージョン・エラー表示
 
       def print_version
@@ -2714,6 +2870,19 @@ module Veltrunode
             --policy-only            Output only inferred IAM Policy JSON for iam infer
             --strict                 Fail with exit code 8 on missing or excessive IAM permissions
             --guardrails <path>      Path to organization SCP/guardrail policy file (YAML/JSON)
+            --provider <name>        CI OIDC provider (github|gitlab) for oidc setup
+            --repo <owner/repo>      Repository path for OIDC trust policy (e.g. owner/repo)
+            --branch <name>          Allowed Git branch(es) for OIDC trust policy (default: main)
+            --environment <name>     Allowed CI deployment environment(s) for OIDC trust policy
+            --tag <pattern>          Allowed Git tag(s) for OIDC trust policy
+            --role-name <name>       Custom IAM Role name for oidc setup
+            --stack-prefix <prefix>  Stack/resource name prefix for least-privilege CI deploy role
+            --output, -o <path>      Write generated template to a file
+            --no-create-provider     Reference existing AWS OIDC provider without creating a new one
+            --existing-provider-arn  Explicit ARN of an existing IAM OIDC Identity Provider
+            --gitlab-host <host>     Self-hosted GitLab hostname (default: gitlab.com)
+            --read-only              Generate read-only CI role for plan/diff/drift inspection
+            --snippet                Output CI workflow YAML snippet (GitHub Actions / GitLab CI)
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -2748,6 +2917,7 @@ module Veltrunode
             iam infer [FUNCTION]       # Statically infer least-privilege IAM policies from function source code
             guardrails check           # Check application compliance against organization SCP guardrails
             guardrails init [PATH]     # Generate a starter organization guardrails file (.veltrunode/guardrails.yml)
+            oidc setup                 # Generate CloudFormation template for CI OIDC IAM Role (GitHub/GitLab)
         HELP
 
         if @options[:format] == :json
@@ -2786,7 +2956,9 @@ module Veltrunode
             { name: 'guardrails check',
               description: 'Check application compliance against organization SCP guardrails' },
             { name: 'guardrails init [PATH]',
-              description: 'Generate a starter organization guardrails file (.veltrunode/guardrails.yml)' }
+              description: 'Generate a starter organization guardrails file (.veltrunode/guardrails.yml)' },
+            { name: 'oidc setup',
+              description: 'Generate CloudFormation template for CI OIDC IAM Role (GitHub/GitLab)' }
           ]
           output_json_success({ 'commands' => commands }, command: 'help')
         else
