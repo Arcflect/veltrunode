@@ -179,6 +179,39 @@ jobs:
         run: bundle exec veltrunode validate --format json
 ```
 
+## セキュリティコンプライアンス監査＆レポート (CIS AWS Foundations Benchmark / PCI-DSS)
+
+金融・医療などの規制業界向けに、生成された CloudFormation テンプレート（または任意の YAML/JSON テンプレートファイル）が **CIS AWS Foundations Benchmark v3.0** および **PCI-DSS v4.0** の主要セキュリティ要件に適合しているかを自動検証し、監査証跡としてそのまま提出可能な **Markdown / PDF 監査レポート** を出力できます（`Veltrunode::Compliance::Auditor` / `MarkdownReporter` / `PdfReporter`）。
+
+### 1. 検証対象コントロール一覧
+
+| ドメイン | ルール ID | 対象基準 | 検証内容 |
+| :--- | :--- | :--- | :--- |
+| **暗号化 (Encryption)** | `COMP-ENC-001`〜`004` | CIS 2.1.1, 2.2.1, 2.4 / PCI-DSS 3.5.1 | EFS 静止時暗号化・CMK、S3 サーバーサイド暗号化（SSE）、SQS/SNS KMS 暗号化、Lambda 環境変数の平文シークレット検知・KMS 暗号化 |
+| **ログ保存 (Logging & Retention)** | `COMP-LOG-001`〜`004` | CIS 3.1〜3.4 / PCI-DSS 10.2, 10.5.1 | CloudWatch LogGroup 保持期間設定（PCI-DSS 推奨 90 日以上）・KMS 暗号化、Lambda 対応 LogGroup の明示定義、API Gateway アクセスログ有効化 |
+| **最小権限 (Least Privilege IAM)** | `COMP-IAM-001`〜`004` | CIS 1.16 / PCI-DSS 7.2.1, 7.2.2 | IAM ポリシーのワイルドカードアクション（`*`, `service:*`）禁止、管理者管理ポリシー（`AdministratorAccess` 等）禁止、Trust Policy 無制限 Principal 禁止、`iam:PassRole` / 書き込み系の `Resource: '*'` 制限 |
+| **パブリックアクセス遮断 (Public Access)** | `COMP-PUB-001`〜`004` | CIS 2.1.5, 5.1, 5.2 / PCI-DSS 1.2.1, 1.3.1 | S3 `PublicAccessBlockConfiguration` 全 4 項目有効化・パブリック ACL 禁止、Security Group の `0.0.0.0/0` / `::/0` 管理ポート開放禁止、Lambda Function URL 無認証公開 (`AuthType: NONE`)・無制限 Permission 禁止、SQS/SNS パブリックポリシー禁止 |
+
+すべての指摘事項（`FAIL` / `WARN`）には、Veltrunodefile DSL や CloudFormation プロパティに対する **具体的な修正サジェスト（Remediation）** および `VLT-IAM-COMP-*` 診断コードが付与されます。また、合格項目（`PASS`）も監査証跡テーブルとしてレポートへ記録されます。
+
+### 2. CLI コマンドと Markdown / PDF 監査レポート出力
+
+```bash
+# Veltrunodefile をコンパイルし CIS + PCI-DSS でコンプライアンスチェックを実行
+veltrunode compliance check
+
+# Markdown 形式の監査レポートをファイル出力
+veltrunode compliance report --standard all --output build/compliance-report.md
+
+# PDF 形式の監査レポートをファイル出力（外部ツール不要のネイティブ PDF 1.4 生成）
+veltrunode compliance report --standard pci-dss --output build/pci-dss-audit.pdf
+
+# 既存の CloudFormation テンプレートファイルを直接監査（警告も失敗扱いにする --strict）
+veltrunode compliance check --template build/template.yml --strict --format json
+```
+
+違反が検出された場合は、指定された `--output` パスへ監査レポート（Markdown / PDF / JSON）を書き出した上で、CLI が終了コード `8`（`EXIT_POLICY_VIOLATION`）で終了します。
+
 ## ケーパビリティの展開 (Capability Expansion)
 
 高水準の「ケーパビリティ」は、設定の利便性を高めるための宣言であり、背後で隠された独自の魔法ではありません。各ケーパビリティは、生成された出力ファイル内にドキュメント化されているバージョン管理されたマッピングルールに従って展開されます。必要に応じて、ユーザーは明示的な IAM アクションを直接指定することもできます。
