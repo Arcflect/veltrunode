@@ -197,6 +197,32 @@ CloudFormation の `DetectStackDrift` API を呼び出してスタックのド�
   - ドリフト発生リソースの論理 ID・物理 ID・リソース型・状態（`[MODIFIED]` / `[DELETED]`）
   - プロパティ単位の差分（`[~]` 変更 `NOT_EQUAL`、`[+]` 追加 `ADD`、`[-]` 削除 `REMOVE`）と Expected / Actual 値の並列表示
 
+### `veltrunode oidc setup --provider <github|gitlab> --repo <owner/repo>`
+CI/CD（GitHub Actions / GitLab CI）から永続的な AWS IAM アクセスキーを排除し、OIDC 一時クレデンシャルでデプロイするための `AWS::IAM::OIDCProvider` および最小権限 `AWS::IAM::Role` の CloudFormation テンプレートを生成します。`Veltrunodefile` が無いディレクトリでもスタンドアロン実行可能で、`Veltrunodefile` が存在する場合はアプリ名・アーティファクトバケット・リージョンを既定値として自動補完します。
+
+- **必須オプション**:
+  - `--provider <github|gitlab>`: 対象 CI OIDC プロバイダ（`github` / `gitlab`）
+  - `--repo <owner/repo>`: 許可対象リポジトリ（GitHub: `owner/repo`、GitLab: `group/project` またはネストされたグループパス。ワイルドカード指定不可）
+- **主なオプション**:
+  - `--branch <name>`: 許可する Git ブランチ（複数回またはカンマ区切り指定可。デフォルト: `main`）
+  - `--environment <name>`: 許可する CI Deployment Environment（複数回またはカンマ区切り指定可）
+  - `--tag <pattern>`: 許可する Git タグ（複数回またはカンマ区切り指定可）
+  - `--pull-request`: GitHub Actions の Pull Request イベント（`pull_request` クレーム）を許可
+  - `--role-name <name>`: 作成する IAM Role 名（省略時は `<stack-prefix>-ci-deploy-role`）
+  - `--stack-prefix <prefix>`: 最小権限ポリシーの ARN スコープに用いるスタック／リソース名プレフィックス
+  - `--bucket <name>`: デプロイアーティファクト用 S3 バケット名（`ArtifactBucket` パラメータ既定値）
+  - `--region <region>`: CI ワークフロースニペットに埋め込む AWS リージョン
+  - `--output, -o <path>`: 生成した CloudFormation YAML をファイルに書き出し、要約と CI スニペットを表示（省略時は標準出力に純粋な CloudFormation YAML を出力）
+  - `--no-create-provider`: `AWS::IAM::OIDCProvider` リソースを生成せず、アカウント内の既存プロバイダを参照
+  - `--existing-provider-arn <arn>`: 既存 OIDC ID プロバイダの ARN を明示指定して参照
+  - `--gitlab-host <host>`: セルフホスト GitLab のホスト名（デフォルト: `gitlab.com`）
+  - `--audience <aud>`: OIDC Audience（`aud`）の上書き指定
+  - `--thumbprint <sha1>`: OIDC ルート CA の 40 桁 SHA-1 サムプリント指定（複数回指定可）
+  - `--max-session-duration <sec>`: 最大セッション時間（3600〜43200 秒、デフォルト: 3600）
+  - `--read-only`: `plan` / `diff` / `drift` 等の読み取り専用検査ロールを生成
+  - `--snippet`: GitHub Actions / GitLab CI 向けワークフロー設定スニペットのみを出力
+  - `--format <text|json>`: 出力形式（`json` 指定時はテンプレート YAML・Trust Policy・Deployment Policy・CI スニペットを含む構造化 JSON を出力）
+
 ## 終了コード (Exit Codes)
 
 - 0: 成功
