@@ -137,6 +137,8 @@ module Veltrunode
           execute_local_efs_status
         elsif match_command?('local efs verify')
           execute_local_efs_verify
+        elsif match_command?('tune')
+          execute_tune
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -544,6 +546,7 @@ module Veltrunode
         parse_oidc_options!
         parse_compliance_options!
         parse_local_efs_options!
+        parse_tune_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -2865,6 +2868,176 @@ module Veltrunode
         @argv.delete('--container-probe')
       end
 
+      def parse_tune_options!
+        extract_single_option('--power-values', :power_values, aliases: ['--memory-values'])
+        extract_single_option('--strategy', :tune_strategy)
+        extract_single_option('--balanced-weight', :balanced_weight)
+        extract_single_option('--num', :tune_iterations, aliases: ['--iterations'])
+        extract_single_option('--payload', :tune_payload)
+        extract_single_option('--state-machine', :state_machine_arn)
+
+        if @argv.include?('--apply')
+          @options[:tune_apply] = true
+          @argv.delete('--apply')
+        end
+
+        return unless @argv.include?('--no-parallel')
+
+        @options[:tune_no_parallel] = true
+        @argv.delete('--no-parallel')
+      end
+
+      def execute_tune
+        @current_command = 'tune'
+        fn_name = @argv.first
+        if fn_name.nil? || fn_name.strip.empty?
+          return handle_error('Function name is required for tune command (e.g. `veltrunode tune worker`).',
+                              EXIT_INVALID_INPUT)
+        end
+
+        application = load_application!
+        unless application.functions[fn_name] || application.functions[fn_name.to_sym]
+          return handle_error("Function '#{fn_name}' not found in application '#{application.name}'.",
+                              EXIT_INVALID_INPUT)
+        end
+
+        source_dir = @options[:file] ? File.dirname(File.expand_path(@options[:file])) : Dir.pwd
+        source_dir = Dir.pwd if source_dir.empty? || source_dir == '.'
+
+        payload = load_tune_payload(source_dir)
+        return payload if payload.is_a?(Integer)
+
+        tune_opts = {
+          function_name: fn_name,
+          power_values: @options[:power_values],
+          strategy: @options[:tune_strategy] || Veltrunode::AWS::PowerTuner::DEFAULT_STRATEGY,
+          payload: payload,
+          parallel: !@options[:tune_no_parallel],
+          state_machine_arn: @options[:state_machine_arn],
+          aws_region: @options[:region],
+          stage: @options[:stage]
+        }
+        tune_opts[:iterations] = @options[:tune_iterations] if @options[:tune_iterations]
+        tune_opts[:balanced_weight] = @options[:balanced_weight] if @options[:balanced_weight]
+
+        report = Veltrunode::AWS::PowerTuner.run(application, **tune_opts)
+        unless report.success?
+          first_err = report.diagnostics.find { |d| d.severity == :error }
+          code = first_err&.code == 'VLT-AWS-AUTH-001' ? EXIT_AWS_AUTH_FAILED : EXIT_INVALID_INPUT
+          msg = first_err ? first_err.summary : "Power tuning failed for function '#{fn_name}'."
+          return handle_error(msg, code, diagnostics: report.diagnostics, data: report.to_h)
+        end
+
+        apply_result = maybe_apply_tuned_memory(report, fn_name)
+        output_tune_success(report, apply_result)
+        EXIT_SUCCESS
+      rescue ArgumentError, Veltrunode::Error => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def load_tune_payload(source_dir)
+        if @options[:tune_payload] && !@options[:tune_payload].to_s.strip.empty?
+          begin
+            return JSON.parse(@options[:tune_payload])
+          rescue JSON::ParserError => e
+            return handle_error("Invalid JSON in --payload: #{e.message}", EXIT_INVALID_INPUT)
+          end
+        end
+
+        load_event_data(source_dir)
+      end
+
+      def maybe_apply_tuned_memory(report, fn_name)
+        return nil unless @options[:tune_apply] && report.recommended_memory_mb
+
+        file_path = @options[:file] || 'Veltrunodefile'
+        Veltrunode::AWS::VeltrunodefileMemoryUpdater.apply(
+          file_path: file_path,
+          function_name: fn_name,
+          new_memory_mb: report.recommended_memory_mb,
+          dry_run: @options[:dry_run] || false
+        )
+      end
+
+      def output_tune_success(report, apply_result)
+        if @options[:format] == :json
+          payload = report.to_h
+          payload['apply_result'] = apply_result.to_h if apply_result
+          output_json_success(payload, report.diagnostics)
+        else
+          output_tune_report_text(report, apply_result)
+        end
+      end
+
+      def output_tune_report_text(report, apply_result)
+        $stdout.puts '=' * 84
+        $stdout.puts "  Veltrunode AWS Lambda Power Tuning Report (#{report.function_name})"
+        $stdout.puts '=' * 84
+        $stdout.puts "AWS Function:  #{report.aws_function_name} (#{report.region}, #{report.architecture})"
+        $stdout.puts "Execution:     #{report.mode} (parallel: #{report.parallel}, strategy: #{report.strategy})"
+        $stdout.puts "Current Mem:   #{report.current_memory_mb} MB"
+        $stdout.puts "Recommended:   #{report.recommended_memory_mb} MB " \
+                     "(Best Cost: #{report.best_cost_memory_mb} MB | Best Speed: #{report.best_speed_memory_mb} MB)"
+        if report.cost_savings_pct || report.speed_improvement_pct
+          $stdout.puts "Estimated:     Speed #{format_signed_pct(report.speed_improvement_pct)} | " \
+                       "Cost Savings #{format_signed_pct(report.cost_savings_pct)}"
+        end
+        $stdout.puts "Visualization: #{report.visualization_url}" if report.visualization_url
+
+        $stdout.puts ''
+        $stdout.puts '  Memory (MB) | Avg (ms)  | p95 (ms)  | Max Mem | Cost / 1M ($) | Score  | Notes'
+        $stdout.puts "  #{'-' * 80}"
+        report.benchmarks.each do |b|
+          notes = build_benchmark_notes(b, report)
+          max_mem_str = b.max_memory_used_mb ? "#{b.max_memory_used_mb} MB" : '-'
+          score_str = b.score ? format('%<score>.3f', score: b.score) : '-'
+          $stdout.puts "  #{b.memory_mb.to_s.rjust(11)} | " \
+                       "#{format('%<avg>9.2f', avg: b.avg_duration_ms)} | " \
+                       "#{format('%<p95>9.2f', p95: b.p95_duration_ms)} | " \
+                       "#{max_mem_str.rjust(7)} | " \
+                       "#{format('%<cost>13.4f', cost: b.cost_per_1m_usd)} | " \
+                       "#{score_str.rjust(6)} | #{notes}"
+        end
+
+        output_tune_apply_footer(report, apply_result)
+        $stdout.puts '=' * 84
+      end
+
+      def build_benchmark_notes(benchmark, report)
+        tags = []
+        tags << 'RECOMMENDED' if benchmark.memory_mb == report.recommended_memory_mb
+        tags << 'CURRENT' if benchmark.memory_mb == report.current_memory_mb
+        tags << 'CHEAPEST' if benchmark.memory_mb == report.best_cost_memory_mb
+        tags << 'FASTEST' if benchmark.memory_mb == report.best_speed_memory_mb
+        tags << "ERRORS:#{benchmark.error_count}" if benchmark.error_count.to_i.positive?
+        tags.join(', ')
+      end
+
+      def format_signed_pct(val)
+        return 'n/a' if val.nil?
+
+        val >= 0 ? "+#{val}%" : "#{val}%"
+      end
+
+      def output_tune_apply_footer(report, apply_result)
+        $stdout.puts ''
+        if apply_result
+          if apply_result.dry_run
+            $stdout.puts "[DRY-RUN] Preview of Veltrunodefile update (#{apply_result.file_path}):"
+          elsif apply_result.applied?
+            $stdout.puts "Applied recommended memory (#{apply_result.new_memory_mb} MB) to #{apply_result.file_path}."
+          else
+            $stdout.puts "Veltrunodefile already uses #{apply_result.new_memory_mb} MB (no changes needed)."
+          end
+          apply_result.diff_lines.each { |line| $stdout.puts "  #{line}" }
+        elsif report.memory_changed?
+          $stdout.puts 'One-click apply to Veltrunodefile:'
+          $stdout.puts "  veltrunode tune #{report.function_name} --apply"
+        else
+          $stdout.puts "Current memory (#{report.current_memory_mb} MB) is already optimal for '#{report.strategy}'."
+        end
+      end
+
       def build_local_efs_server
         file_path = @options[:file] || 'Veltrunodefile'
         source_dir = File.exist?(file_path) ? File.dirname(File.expand_path(file_path)) : Dir.pwd
@@ -3214,6 +3387,14 @@ module Veltrunode
             --uid <num>              Override POSIX UID for local EFS emulation / verification
             --gid <num>              Override POSIX GID for local EFS emulation / verification
             --no-local-efs           Disable automatic local NFS mount binding during invoke local
+            --power-values <list>    Comma-separated memory values in MB for tune (e.g. 128,256,512,1024)
+            --strategy <mode>        Optimization strategy for tune (balanced|cost|speed, default: balanced)
+            --balanced-weight <num>  Cost weight (0.0-1.0, default: 0.5) for balanced tune strategy
+            --num <count>            Invocations per memory configuration for tune (default: 10)
+            --payload <json>         Inline JSON test payload for tune command
+            --state-machine <arn>    AWS Lambda Power Tuning Step Functions State Machine ARN
+            --apply                  Automatically apply recommended memory value to Veltrunodefile
+            --no-parallel            Run tune benchmarks sequentially instead of in parallel
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -3254,6 +3435,7 @@ module Veltrunode
             local efs stop             # Stop local Docker NFS server container and remove NFS volumes
             local efs status           # Show status and mount mappings of local EFS NFS server
             local efs verify           # Verify POSIX UID/GID and file permissions on local EFS mounts
+            tune NAME                  # Run AWS Lambda Power Tuning and recommend optimal memory for Veltrunodefile
         HELP
 
         if @options[:format] == :json
@@ -3304,7 +3486,9 @@ module Veltrunode
             { name: 'local efs status',
               description: 'Show status and mount mappings of local EFS NFS server' },
             { name: 'local efs verify',
-              description: 'Verify POSIX UID/GID and file permissions on local EFS mounts' }
+              description: 'Verify POSIX UID/GID and file permissions on local EFS mounts' },
+            { name: 'tune NAME',
+              description: 'Run AWS Lambda Power Tuning and recommend optimal memory for Veltrunodefile' }
           ]
           output_json_success({ 'commands' => commands }, command: 'help')
         else
