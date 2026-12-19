@@ -335,6 +335,43 @@ end
 - **自動クリーンアップ**:
   - ベンチマーク実行時に作成された一時テストディレクトリ・ファイル（`.veltrunode_bench_*`）および一時ベンチマーク用 Lambda 関数は、測定完了後（エラー発生時を含む）に `ensure` ブロックで確実に自動削除されます。
 
+## ローカル EFS エミュレーション（Docker NFS サーバー）
+
+AWS へ毎回デプロイせずに Lambda + EFS のファイル読み書きおよび POSIX UID/GID パーミッション挙動を高速にローカル検証するため、Docker 上で NFSv4 サーバーコンテナを起動し、`veltrunode invoke local` 実行時に Lambda 実行コンテナへ自動バインドする機能を提供します（`Veltrunode::Local::EfsNfsServer` / `Veltrunode::Runner::DockerLambdaRunner` / `Veltrunode::Local::PosixPermissionChecker`）。
+
+### 1. ローカル NFS コンテナの起動・確認・停止
+
+```bash
+# Veltrunodefile の EFS マウント定義（例: /mnt/shared, UID/GID 1000:1000）に基づきローカル NFS コンテナを起動
+veltrunode local efs start
+
+# 稼働状態とエクスポート済み NFS ボリューム一覧の確認
+veltrunode local efs status
+
+# POSIX UID/GID・ルートディレクトリパーミッション・読み書き動作の検証（--container-probe でコンテナ内実検証）
+veltrunode local efs verify
+veltrunode local efs verify --container-probe
+
+# 検証終了後のクリーンアップ（コンテナ・Docker NFS ボリューム・ネットワーク削除。ホスト側データは保持）
+veltrunode local efs stop
+```
+
+### 2. `veltrunode invoke local` での自動 NFS バインド
+
+`veltrunode local efs start` でローカル NFS サーバーが起動している状態（`.veltrunode/local-efs/state.json` が有効）で `veltrunode invoke local <function>` を実行すると、以下が自動的に行われます。
+
+1. 対象 Lambda 関数の `mount` 定義（例: `/mnt/shared`）に対応する Docker NFS ボリュームを検出し、AWS 公式 Lambda ベースコンテナ（`public.ecr.aws/lambda/ruby:3.3` / `python:3.12` / `nodejs:20` 等）の指定マウントパス（`/mnt/shared`）へ `--mount type=volume,source=...,target=/mnt/shared` で自動バインド。
+2. EFS Access Point の `posix_user`（`uid`, `gid`, `secondary_gids`）に基づき、コンテナを `--user <uid>:<gid>`（および `--group-add`）で実行し、本番 Lambda + EFS と同等の POSIX 権限環境を再現。
+3. ローカル NFS 自動バインドを一時的に無効化してホスト直接実行へフォールバックしたい場合は、`--no-local-efs`（または `--no-docker`）を指定します。
+
+```bash
+# /mnt/shared を NFS 自動バインドして Lambda 関数を実行
+veltrunode invoke local processor --event events/sample.json
+
+# 一時的にホスト直接実行へフォールバック
+veltrunode invoke local processor --no-local-efs
+```
+
 ## 診断の制限事項 (Diagnostic Limitations)
 
 ネットワークACL、DNSの挙動、一時的なサービス障害、アプリケーションレベルでのファイルロック、およびPOSIXの詳細な挙動については、関数の実行前に100%確実に検証することはできません。接続診断は、安易に成功を保証するのではなく、検証されたエビデンス（証拠）と確信度をレポートとして出力します。

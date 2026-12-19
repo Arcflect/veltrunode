@@ -5,13 +5,16 @@ require 'open3'
 require 'timeout'
 require_relative 'runner/lambda_context'
 require_relative 'runner/execution_result'
+require_relative 'runner/docker_lambda_runner'
+require_relative 'local/efs_nfs_server'
 
 module Veltrunode
   class Runner
     class TimeoutError < Veltrunode::Error; end
 
     def self.run(function, event_data = {}, application: nil, source_dir: nil,
-                 extra_env: nil, efs_local_dirs: nil, reload_files: nil)
+                 extra_env: nil, efs_local_dirs: nil, reload_files: nil,
+                 local_efs: :auto, efs_dir: nil, docker_command_runner: nil)
       new(
         function,
         event_data,
@@ -19,12 +22,16 @@ module Veltrunode
         source_dir: source_dir,
         extra_env: extra_env,
         efs_local_dirs: efs_local_dirs,
-        reload_files: reload_files
+        reload_files: reload_files,
+        local_efs: local_efs,
+        efs_dir: efs_dir,
+        docker_command_runner: docker_command_runner
       ).execute
     end
 
     def initialize(function, event_data = {}, application: nil, source_dir: nil,
-                   extra_env: nil, efs_local_dirs: nil, reload_files: nil)
+                   extra_env: nil, efs_local_dirs: nil, reload_files: nil,
+                   local_efs: :auto, efs_dir: nil, docker_command_runner: nil)
       @function = function
       @event_data = event_data || {}
       @application = application
@@ -32,6 +39,9 @@ module Veltrunode
       @extra_env = extra_env.is_a?(Hash) ? extra_env : {}
       @efs_local_dirs = efs_local_dirs.is_a?(Hash) ? efs_local_dirs : {}
       @reload_files = Array(reload_files).compact.map(&:to_s)
+      @local_efs = local_efs
+      @efs_dir = efs_dir
+      @docker_command_runner = docker_command_runner
     end
 
     def execute
@@ -49,13 +59,18 @@ module Veltrunode
       )
 
       env_vars = build_environment
-      warnings = collect_warnings
+      nfs_state, bound_mounts = resolve_active_local_efs
+      warnings = collect_warnings(bound_mounts: bound_mounts)
 
       raw_result = execute_with_timeout(timeout_sec, env_vars) do
-        dispatch_execution(runtime, file_part, method_name, context, env_vars)
+        if bound_mounts.empty?
+          dispatch_execution(runtime, file_part, method_name, context, env_vars)
+        else
+          execute_in_docker_with_efs(runtime, context, env_vars, nfs_state, bound_mounts)
+        end
       end
 
-      build_execution_result(raw_result, memory_size, warnings)
+      build_execution_result(raw_result, memory_size, warnings, efs_mounts: bound_mounts.map(&:to_h))
     end
 
     private
@@ -72,12 +87,37 @@ module Veltrunode
       raise Veltrunode::Error, "Invalid handler format: '#{@function.handler}'. Expected 'file.method'"
     end
 
-    def collect_warnings
+    def collect_warnings(bound_mounts: [])
       warnings = []
-      if @function.mounts && !@function.mounts.empty? && @efs_local_dirs.empty?
+      if @function.mounts && !@function.mounts.empty? && @efs_local_dirs.empty? && bound_mounts.empty?
         warnings << 'EFS mount simulation is skipped in local execution (local limitation).'
       end
       warnings
+    end
+
+    def resolve_active_local_efs
+      return [nil, []] if @local_efs == false || !@efs_local_dirs.empty?
+      return [nil, []] unless @function.respond_to?(:mounts) && !Array(@function.mounts).empty?
+
+      state = Local::EfsNfsServer.load_state(source_dir: @source_dir, data_dir: @efs_dir)
+      return [nil, []] unless state
+
+      bound = DockerLambdaRunner.resolve_bound_mounts(@function, state, application: @application)
+      [state, bound]
+    end
+
+    def execute_in_docker_with_efs(runtime, context, env_vars, nfs_state, bound_mounts)
+      DockerLambdaRunner.new(
+        function: @function,
+        event_data: @event_data,
+        context: context,
+        env_vars: env_vars,
+        source_dir: @source_dir,
+        nfs_state: nfs_state,
+        bound_mounts: bound_mounts,
+        runtime: runtime,
+        command_runner: @docker_command_runner
+      ).execute
     end
 
     def execute_with_timeout(timeout_sec, env_vars)
@@ -98,7 +138,7 @@ module Veltrunode
       result
     end
 
-    def build_execution_result(raw_result, memory_size, warnings)
+    def build_execution_result(raw_result, memory_size, warnings, efs_mounts: [])
       duration_ms = (@end_time - @start_time) * 1000.0
 
       ExecutionResult.new(
@@ -106,7 +146,8 @@ module Veltrunode
         duration_ms: duration_ms,
         memory_size_mb: memory_size,
         function_name: @function.logical_name,
-        warnings: warnings
+        warnings: warnings,
+        efs_mounts: efs_mounts
       )
     end
 

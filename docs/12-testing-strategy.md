@@ -65,6 +65,26 @@ bundle exec rspec spec/property_spec.rb
 bundle exec rspec
 ```
 
+## ローカル EFS / NFS エミュレーションテスト (Local EFS & POSIX Permission Testing)
+
+AWS へのデプロイを行わずに Lambda + EFS 連携コードのファイル I/O や POSIX パーミッション（UID/GID、セカンダリ GID、ルートディレクトリモード）を検証するため、Docker NFS サーバーコンテナを用いたローカルテストワークフローをサポートしています。
+
+```bash
+# 1. ローカル NFS コンテナおよび各マウントパス（例: /mnt/shared）用の Docker NFS ボリュームを起動
+veltrunode local efs start
+
+# 2. POSIX UID/GID とファイルパーミッションの整合性検証（任意でコンテナ内プローブ実行）
+veltrunode local efs verify --container-probe
+
+# 3. Lambda 関数を Docker Lambda コンテナ内で実行（/mnt/shared へ NFS を自動バインド）
+veltrunode invoke local processor --event events/efs_test.json
+
+# 4. テスト終了後にローカル NFS コンテナとボリュームを停止
+veltrunode local efs stop
+```
+
+ユニットテスト（`spec/veltrunode/local/efs_nfs_server_spec.rb`）では、所有者一致 (`0755`)・同一グループ非所有者（`0755` での書き込み拒否 vs `0775` での許可）・`secondary_gids` (`0770`)・他ユーザー遮断 (`0700`)・root 特権といった POSIX 権限マトリクスおよび `invoke local` 時の自動マウントバインドを網羅的に検証します。
+
 ## 統合テスト (Integration Tests)
 
 分離された専用の AWS テストアカウントを用いて、ビルド、CloudFormation スタックのデプロイ・削除、Lambda 関数実行、EventBridge スケジュール連携、EFS マウント・ファイル読み書きなどのエンドツーエンド（E2E）動作を検証します。

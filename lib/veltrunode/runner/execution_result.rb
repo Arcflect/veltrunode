@@ -9,14 +9,16 @@ module Veltrunode
                   :billed_duration_ms,
                   :memory_size_mb,
                   :function_name,
-                  :warnings
+                  :warnings,
+                  :efs_mounts
 
       def initialize(
         result:,
         duration_ms:,
         memory_size_mb:,
         function_name:,
-        warnings: []
+        warnings: [],
+        efs_mounts: []
       )
         @result = result
         @duration_ms = duration_ms.to_f.round(2)
@@ -24,6 +26,7 @@ module Veltrunode
         @memory_size_mb = memory_size_mb.to_i
         @function_name = function_name.to_s
         @warnings = Array(warnings).map(&:to_s).freeze
+        @efs_mounts = Array(efs_mounts).freeze
       end
 
       def success?
@@ -53,6 +56,7 @@ module Veltrunode
           memory_size_mb: @memory_size_mb
         }
         data[:warnings] = @warnings unless @warnings.empty?
+        data[:efs_mounts] = @efs_mounts unless @efs_mounts.empty?
         data
       end
     end

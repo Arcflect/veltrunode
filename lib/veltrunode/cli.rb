@@ -5,6 +5,7 @@ require_relative 'build'
 require_relative 'compiler'
 require_relative 'generator'
 require_relative 'runner'
+require_relative 'local'
 require_relative 'dev'
 require_relative 'aws'
 require_relative 'iam'
@@ -128,6 +129,14 @@ module Veltrunode
         elsif match_command?('compliance report') || match_command?('compliance check') ||
               match_command?('compliance audit') || match_command?('compliance')
           execute_compliance
+        elsif match_command?('local efs start')
+          execute_local_efs_start
+        elsif match_command?('local efs stop')
+          execute_local_efs_stop
+        elsif match_command?('local efs status')
+          execute_local_efs_status
+        elsif match_command?('local efs verify')
+          execute_local_efs_verify
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -534,6 +543,7 @@ module Veltrunode
 
         parse_oidc_options!
         parse_compliance_options!
+        parse_local_efs_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -1117,11 +1127,16 @@ module Veltrunode
         return event_data if event_data.is_a?(Integer)
 
         begin
+          runner_opts = {
+            application: application,
+            source_dir: source_dir
+          }
+          runner_opts[:local_efs] = false if @options[:no_local_efs] || @options[:no_docker]
+          runner_opts[:efs_dir] = @options[:efs_dir] if @options[:efs_dir]
           result = Veltrunode::Runner.run(
             function,
             event_data,
-            application: application,
-            source_dir: source_dir
+            **runner_opts
           )
         rescue Veltrunode::Runner::TimeoutError, StandardError => e
           return handle_error(e.message, EXIT_INVALID_INPUT)
@@ -2833,6 +2848,174 @@ module Veltrunode
         extract_single_option('--template', :template_path)
       end
 
+      def parse_local_efs_options!
+        extract_single_option('--nfs-image', :nfs_image)
+        extract_single_option('--nfs-port', :nfs_port)
+        extract_single_option('--uid', :posix_uid)
+        extract_single_option('--gid', :posix_gid)
+
+        if @argv.include?('--no-local-efs')
+          @options[:no_local_efs] = true
+          @argv.delete('--no-local-efs')
+        end
+
+        return unless @argv.include?('--container-probe')
+
+        @options[:container_probe] = true
+        @argv.delete('--container-probe')
+      end
+
+      def build_local_efs_server
+        file_path = @options[:file] || 'Veltrunodefile'
+        source_dir = File.exist?(file_path) ? File.dirname(File.expand_path(file_path)) : Dir.pwd
+        source_dir = Dir.pwd if source_dir.empty? || source_dir == '.'
+
+        application = nil
+        if File.exist?(file_path)
+          begin
+            application = load_application!
+          rescue StandardError
+            application = nil
+          end
+        end
+
+        opts = {
+          application: application,
+          source_dir: source_dir,
+          data_dir: @options[:efs_dir],
+          nfs_image: @options[:nfs_image],
+          override_uid: @options[:posix_uid],
+          override_gid: @options[:posix_gid]
+        }
+        opts[:nfs_port] = @options[:nfs_port] if @options[:nfs_port]
+        Veltrunode::Local::EfsNfsServer.new(**opts)
+      end
+
+      def execute_local_efs_start
+        @current_command = 'local efs start'
+        server = build_local_efs_server
+        state = server.start
+
+        if @options[:format] == :json
+          output_json_success(state.to_h)
+        else
+          output_local_efs_start_text(state)
+        end
+        EXIT_SUCCESS
+      rescue ArgumentError, Veltrunode::Error => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def execute_local_efs_stop
+        @current_command = 'local efs stop'
+        server = build_local_efs_server
+        result = server.stop
+
+        if @options[:format] == :json
+          output_json_success(result)
+        else
+          $stdout.puts "Stopped local EFS NFS server '#{result['container_name']}'."
+          unless result['removed_volumes'].empty?
+            $stdout.puts "Removed NFS volumes: #{result['removed_volumes'].join(', ')}"
+          end
+          $stdout.puts "Local EFS data preserved at: #{result['data_preserved_at']}"
+        end
+        EXIT_SUCCESS
+      rescue ArgumentError, Veltrunode::Error => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def execute_local_efs_status
+        @current_command = 'local efs status'
+        server = build_local_efs_server
+        info = server.status
+
+        if @options[:format] == :json
+          output_json_success(info)
+        else
+          $stdout.puts '=' * 80
+          $stdout.puts '  Veltrunode Local EFS (NFS) Status'
+          $stdout.puts '=' * 80
+          $stdout.puts "Status:     #{info['running'] ? 'RUNNING' : 'STOPPED'}"
+          $stdout.puts "Container:  #{info['container_name']}"
+          $stdout.puts "Network:    #{info['network_name']}" if info['network_name']
+          $stdout.puts "NFS Target: #{info['nfs_ip']}:#{info['nfs_port']}" if info['nfs_ip']
+          mounts = Array(info['mounts'])
+          if mounts.empty?
+            $stdout.puts 'Mounts:     (none)'
+          else
+            $stdout.puts 'Mounts:'
+            mounts.each do |m|
+              posix = m['posix'] || {}
+              $stdout.puts "  - #{m['name']}: #{m['lambda_path']} (volume: #{m['volume_name']}, " \
+                           "uid:gid=#{posix['uid']}:#{posix['gid']}, mode=#{posix['permissions']})"
+            end
+          end
+          $stdout.puts '=' * 80
+        end
+        EXIT_SUCCESS
+      end
+
+      def execute_local_efs_verify
+        @current_command = 'local efs verify'
+        server = build_local_efs_server
+        report = server.verify(run_container_probe: @options[:container_probe] || false)
+        exit_code = report['passed'] ? EXIT_SUCCESS : EXIT_VALIDATION_FAILED
+
+        if @options[:format] == :json
+          if exit_code == EXIT_SUCCESS
+            output_json_success(report)
+          else
+            output_json_error('Local EFS POSIX permission verification failed.', exit_code, [], data: report)
+          end
+        else
+          output_local_efs_verify_text(report)
+        end
+        exit_code
+      rescue ArgumentError, Veltrunode::Error => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def output_local_efs_start_text(state)
+        $stdout.puts '=' * 80
+        $stdout.puts "  Veltrunode Local EFS NFS Server Started (#{state.application_name})"
+        $stdout.puts '=' * 80
+        $stdout.puts "Container: #{state.container_name} (#{state.container_id[0, 12]})"
+        $stdout.puts "Network:   #{state.network_name}"
+        $stdout.puts "NFS Addr:  #{state.nfs_ip}:#{state.nfs_port} (image: #{state.nfs_image})"
+        $stdout.puts "Exports:   #{state.exports_file}"
+        $stdout.puts 'Mounts:'
+        state.mounts.each do |m|
+          $stdout.puts "  - #{m.name}: #{m.lambda_path} -> #{m.host_dir}"
+          $stdout.puts "      volume=#{m.volume_name}, posix=#{m.posix.uid}:#{m.posix.gid}, " \
+                       "owner=#{m.posix.owner_uid}:#{m.posix.owner_gid}, mode=#{m.posix.mode_octal}"
+        end
+        $stdout.puts ''
+        $stdout.puts 'Run `veltrunode invoke local <function>` to automatically bind these NFS mounts.'
+        $stdout.puts '=' * 80
+      end
+
+      def output_local_efs_verify_text(report)
+        $stdout.puts '=' * 80
+        $stdout.puts "  Veltrunode Local EFS POSIX Permission Verification (#{report['application_name']})"
+        $stdout.puts '=' * 80
+        $stdout.puts "NFS Server:     #{report['nfs_running'] ? 'RUNNING' : 'STOPPED'}"
+        $stdout.puts "Overall Result: #{report['passed'] ? 'PASSED' : 'FAILED'}"
+        Array(report['mounts']).each do |m|
+          posix = m['posix'] || {}
+          access = m['access'] || {}
+          tag = m['passed'] ? '[PASS]' : '[FAIL]'
+          $stdout.puts "  #{tag} #{m['mount_name']} (#{m['lambda_path']})"
+          $stdout.puts "         POSIX User: #{posix['uid']}:#{posix['gid']} | " \
+                       "Owner: #{posix['owner_uid']}:#{posix['owner_gid']} | Mode: #{posix['permissions']}"
+          $stdout.puts "         Access:     read=#{access['readable']} write=#{access['writable']} " \
+                       "exec=#{access['executable']} (class=#{access['matched_class']})"
+          Array(m['errors']).each { |err| $stdout.puts "         Error:      #{err}" }
+          Array(m['warnings']).each { |warn| $stdout.puts "         Warning:    #{warn}" }
+        end
+        $stdout.puts '=' * 80
+      end
+
       def execute_compliance
         @current_command = 'compliance'
         standard = @options[:compliance_standard] || 'all'
@@ -3026,6 +3209,11 @@ module Veltrunode
             --standard <name>        Compliance benchmark standard (all|cis|pci-dss, default: all)
             --report-format <fmt>    Compliance audit report format (text|markdown|pdf|json)
             --template <path>        CloudFormation template file (YAML/JSON) to audit directly
+            --nfs-image <image>      Docker image for local EFS NFS server (local efs start)
+            --nfs-port <port>        Host port for local EFS NFS server (default: 2049)
+            --uid <num>              Override POSIX UID for local EFS emulation / verification
+            --gid <num>              Override POSIX GID for local EFS emulation / verification
+            --no-local-efs           Disable automatic local NFS mount binding during invoke local
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -3062,6 +3250,10 @@ module Veltrunode
             guardrails init [PATH]     # Generate a starter organization guardrails file (.veltrunode/guardrails.yml)
             oidc setup                 # Generate CloudFormation template for CI OIDC IAM Role (GitHub/GitLab)
             compliance [check|report]  # Audit CloudFormation template against CIS / PCI-DSS & export Markdown/PDF report
+            local efs start            # Start local Docker NFS server container to emulate EFS mounts
+            local efs stop             # Stop local Docker NFS server container and remove NFS volumes
+            local efs status           # Show status and mount mappings of local EFS NFS server
+            local efs verify           # Verify POSIX UID/GID and file permissions on local EFS mounts
         HELP
 
         if @options[:format] == :json
@@ -3104,7 +3296,15 @@ module Veltrunode
             { name: 'oidc setup',
               description: 'Generate CloudFormation template for CI OIDC IAM Role (GitHub/GitLab)' },
             { name: 'compliance [check|report]',
-              description: 'Audit CloudFormation template against CIS / PCI-DSS & export Markdown/PDF report' }
+              description: 'Audit CloudFormation template against CIS / PCI-DSS & export Markdown/PDF report' },
+            { name: 'local efs start',
+              description: 'Start local Docker NFS server container to emulate EFS mounts' },
+            { name: 'local efs stop',
+              description: 'Stop local Docker NFS server container and remove NFS volumes' },
+            { name: 'local efs status',
+              description: 'Show status and mount mappings of local EFS NFS server' },
+            { name: 'local efs verify',
+              description: 'Verify POSIX UID/GID and file permissions on local EFS mounts' }
           ]
           output_json_success({ 'commands' => commands }, command: 'help')
         else
