@@ -257,6 +257,25 @@ CI/CD（GitHub Actions / GitLab CI）から永続的な AWS IAM アクセスキ�
   - `--no-local-efs`: `veltrunode invoke local` 実行時に自動 NFS バインドを無効化してホスト直接実行へフォールバック
   - `--format <text|json>` / `--file <path>`: 共通オプション
 
+### `veltrunode tune <function>`
+AWS Lambda Power Tuning を CLI から実行し、複数のメモリ設定（128 MB〜10,240 MB）でベンチマークを並列実行して実行時間（平均・p95・最大消費メモリ）と AWS Lambda 料金（x86_64 / arm64 対応）を比較し、最適なトレードオフ点を自動算出・レポート表示します。`--apply` オプションにより推奨メモリ値を `Veltrunodefile` へワンクリック適用できます。
+
+- **引数**:
+  - `function`: チューニング対象の関数名（`Veltrunodefile` 内の `function` 定義名）
+- **実行モード**:
+  - **ネイティブ並列ベンチマークモード（デフォルト）**: Step Functions の事前構築なしで、指定された各メモリ値の一時バージョンを発行して並列スレッドで `lambda:Invoke`（`LogType: Tail`）を実行し、終了後に元のメモリ設定を自動復元・一時バージョンをクリーンアップします。
+  - **AWS Step Functions 連携モード**: `--state-machine <arn>`（または環境変数 `VELTRUNODE_POWER_TUNING_SFN_ARN`）を指定すると、公式 AWS Lambda Power Tuning State Machine をトリガー・ポーリングして結果および可視化 URL を取得します。
+- **オプション**:
+  - `--power-values <list>`（エイリアス: `--memory-values`）: 計測するメモリ設定（MB）のカンマ区切りリスト（デフォルト: `128,256,512,1024,1536,2048,3008`）
+  - `--strategy <balanced|cost|speed>`: 最適化戦略（デフォルト: `balanced`）
+  - `--balanced-weight <0.0..1.0>`: `balanced` 戦略時のコスト重視度（`0.0` で速度最優先、`1.0` でコスト最優先、デフォルト: `0.5`）
+  - `--num <count>`（エイリアス: `--iterations`）: メモリ構成あたりの実行回数（1〜100、デフォルト: `10`）
+  - `--payload <json>` / `--event <path>`: ベンチマーク呼び出し時に渡すイベント JSON
+  - `--state-machine <arn>`: 公式 AWS Lambda Power Tuning Step Functions State Machine ARN
+  - `--apply`: 算出された最適メモリ値を `Veltrunodefile` の対象関数へ構文検証付きでワンクリック自動適用（`--dry-run` 併用で差分プレビューのみ表示）
+  - `--no-parallel`: 並列実行を無効化して逐次ベンチマークを実行
+  - `--region <region>` / `--stage <stage>` / `--file <path>` / `--format <text|json>`: 共通オプション
+
 ## 終了コード (Exit Codes)
 
 - 0: 成功
