@@ -240,6 +240,23 @@ CI/CD（GitHub Actions / GitLab CI）から永続的な AWS IAM アクセスキ�
   - 適合時: `0`
   - 違反検出時（`FAIL` あり、または `--strict` で `WARN` あり）: `8`（`EXIT_POLICY_VIOLATION`、`--output` 指定時はレポートファイル書き出し後に終了）
 
+### `veltrunode local efs <start|stop|status|verify>`
+ローカル環境で Docker NFSv4 サーバーコンテナと NFS ボリュームを起動・管理し、`veltrunode invoke local` 実行時に指定マウントパス（`/mnt/shared` 等）および POSIX UID/GID を自動バインドして AWS デプロイなしで EFS 連携 Lambda 関数をテストします。
+
+- **サブコマンド**:
+  - `veltrunode local efs start`: `Veltrunodefile` の EFS マウント定義に基づき `/etc/exports`・Docker ネットワーク・NFS コンテナ・Docker NFS ボリュームを起動し、`.veltrunode/local-efs/state.json` へ状態を保存
+  - `veltrunode local efs stop`: ローカル NFS コンテナ、Docker NFS ボリューム、ネットワークを停止・削除（ホスト上のエクスポートデータは保持）
+  - `veltrunode local efs status`: ローカル NFS サーバーの稼働状態とマウント一覧（ボリューム名、マウントパス、POSIX UID/GID）を表示
+  - `veltrunode local efs verify`: POSIX UID/GID・ルートディレクトリモード・実 I/O プローブによるパーミッション検証を実行（不一致時は終了コード `3`）
+- **オプション**:
+  - `--nfs-image <image>`: NFS サーバーコンテナの Docker イメージ（デフォルト: `erichough/nfs-server:latest`）
+  - `--nfs-port <port>`: ホスト側公開 NFS ポート（デフォルト: `2049`）
+  - `--efs-dir <path>`: ローカル NFS データ・状態保存ディレクトリの変更（デフォルト: `.veltrunode/local-efs`）
+  - `--uid <num>` / `--gid <num>`: POSIX UID/GID の上書き指定
+  - `--container-probe`: `local efs verify` 時に Docker コンテナ内から NFS マウントへ実アクセスして `id -u`/`id -g`/`stat` を検証
+  - `--no-local-efs`: `veltrunode invoke local` 実行時に自動 NFS バインドを無効化してホスト直接実行へフォールバック
+  - `--format <text|json>` / `--file <path>`: 共通オプション
+
 ## 終了コード (Exit Codes)
 
 - 0: 成功
