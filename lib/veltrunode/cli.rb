@@ -8,6 +8,7 @@ require_relative 'runner'
 require_relative 'dev'
 require_relative 'aws'
 require_relative 'iam'
+require_relative 'compliance'
 require_relative 'deploy'
 require_relative 'destroy'
 require_relative 'cli/json_formatter'
@@ -124,6 +125,9 @@ module Veltrunode
           execute_guardrails_init
         elsif match_command?('oidc setup') || match_command?('oidc')
           execute_oidc_setup
+        elsif match_command?('compliance report') || match_command?('compliance check') ||
+              match_command?('compliance audit') || match_command?('compliance')
+          execute_compliance
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -529,6 +533,7 @@ module Veltrunode
         end
 
         parse_oidc_options!
+        parse_compliance_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -2822,6 +2827,141 @@ module Veltrunode
         $stdout.puts '=' * 80
       end
 
+      def parse_compliance_options!
+        extract_single_option('--standard', :compliance_standard, aliases: ['--framework'])
+        extract_single_option('--report-format', :report_format)
+        extract_single_option('--template', :template_path)
+      end
+
+      def execute_compliance
+        @current_command = 'compliance'
+        standard = @options[:compliance_standard] || 'all'
+        strict = @options[:strict] || false
+        report = run_compliance_audit(standard)
+
+        explicit_report_fmt = resolve_explicit_compliance_report_format
+        output_path = @options[:output]
+
+        if explicit_report_fmt == :pdf && (output_path.nil? || output_path.to_s.strip.empty?)
+          return handle_error(
+            'PDF compliance report requires --output <path> (e.g. --output compliance-report.pdf).',
+            EXIT_INVALID_INPUT
+          )
+        end
+
+        written_path = nil
+        written_format = nil
+        if output_path && !output_path.to_s.strip.empty?
+          written_format = Veltrunode::Compliance.resolve_report_format(
+            explicit_format: explicit_report_fmt,
+            output_path: output_path,
+            default: :markdown
+          )
+          written_path = Veltrunode::Compliance.write_report(
+            report,
+            output_path: output_path,
+            report_format: written_format,
+            strict: strict
+          )
+        end
+
+        compliant = report.compliant?(strict: strict)
+        exit_code = compliant ? EXIT_SUCCESS : EXIT_POLICY_VIOLATION
+        output_compliance_result(report, exit_code: exit_code, strict: strict,
+                                         report_format: explicit_report_fmt,
+                                         written_path: written_path, written_format: written_format)
+        exit_code
+      rescue ArgumentError => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def run_compliance_audit(standard)
+        if @options[:template_path] && !@options[:template_path].to_s.strip.empty?
+          Veltrunode::Compliance.audit_template_file(
+            @options[:template_path],
+            standard: standard,
+            stage: @options[:stage] || 'unknown',
+            region: @options[:region] || 'unknown'
+          )
+        else
+          application = load_application!
+          if @options[:stage] && application.respond_to?(:with_stage)
+            application = application.with_stage(@options[:stage])
+          end
+          Veltrunode::Compliance.audit_application(application, standard: standard)
+        end
+      end
+
+      def resolve_explicit_compliance_report_format
+        if @options[:report_format]
+          return Veltrunode::Compliance.resolve_report_format(explicit_format: @options[:report_format])
+        end
+
+        cli_fmt = @options[:format].to_s.downcase
+        return :markdown if %w[markdown md].include?(cli_fmt)
+        return :pdf if cli_fmt == 'pdf'
+
+        nil
+      end
+
+      def output_compliance_result(report, exit_code:, strict:, report_format:, written_path:, written_format:)
+        if @options[:format] == :json
+          payload = report.to_h(strict: strict)
+          if written_path
+            payload['report_path'] = written_path
+            payload['report_format'] = written_format.to_s
+          end
+          if exit_code == EXIT_SUCCESS
+            output_json_success(payload, report.diagnostics)
+          else
+            msg = "Compliance audit failed with #{report.failed_count} failure(s) " \
+                  "and #{report.warning_count} warning(s)."
+            output_json_error(msg, exit_code, report.diagnostics, data: payload)
+          end
+        elsif report_format == :markdown && written_path.nil?
+          $stdout.puts Veltrunode::Compliance.render_markdown(report, strict: strict)
+        else
+          output_compliance_text(report, strict: strict, written_path: written_path, written_format: written_format)
+        end
+      end
+
+      def output_compliance_text(report, strict:, written_path:, written_format:)
+        $stdout.puts '=' * 80
+        $stdout.puts "  Veltrunode Security Compliance Audit Report (#{report.application_name})"
+        $stdout.puts '=' * 80
+        $stdout.puts "Frameworks:        #{report.frameworks.join(', ')}"
+        $stdout.puts "Template Source:   #{report.template_source}"
+        $stdout.puts "Audited Resources: #{report.resources_count}"
+        status_label = report.compliant?(strict: strict) ? 'COMPLIANT' : 'NON-COMPLIANT'
+        $stdout.puts "Overall Status:    #{status_label} (Score: #{report.compliance_score}%)"
+        $stdout.puts "Checks Summary:    #{report.passed_count} passed, #{report.failed_count} failed, " \
+                     "#{report.warning_count} warnings (#{report.total_checks} total)"
+        $stdout.puts "Report Written:    #{written_path} (#{written_format.to_s.upcase})" if written_path
+
+        $stdout.puts ''
+        $stdout.puts 'Control Domains:'
+        report.category_summary.each_value do |cat|
+          $stdout.puts "  - #{cat['label'].ljust(24)} [#{cat['status'].rjust(4)}] " \
+                       "(pass: #{cat['passed']}, fail: #{cat['failed']}, warn: #{cat['warnings']})"
+        end
+
+        actionable = report.failed_findings + report.warning_findings
+        unless actionable.empty?
+          $stdout.puts ''
+          $stdout.puts 'Findings & Remediation Suggestions:'
+          actionable.each do |finding|
+            tag = finding.fail? ? '[FAIL]' : '[WARN]'
+            $stdout.puts "  #{tag} [#{finding.rule_id} / #{finding.severity.to_s.upcase}] " \
+                         "#{finding.resource_id} (#{finding.resource_type})"
+            $stdout.puts "         Standards:   #{finding.standards.join(', ')}"
+            $stdout.puts "         Finding:     #{finding.message}"
+            $stdout.puts "         Remediation: #{finding.remediation}"
+          end
+        end
+
+        $stdout.puts '=' * 80
+      end
+
       # ヘルプ・バージョン・エラー表示
 
       def print_version
@@ -2883,6 +3023,9 @@ module Veltrunode
             --gitlab-host <host>     Self-hosted GitLab hostname (default: gitlab.com)
             --read-only              Generate read-only CI role for plan/diff/drift inspection
             --snippet                Output CI workflow YAML snippet (GitHub Actions / GitLab CI)
+            --standard <name>        Compliance benchmark standard (all|cis|pci-dss, default: all)
+            --report-format <fmt>    Compliance audit report format (text|markdown|pdf|json)
+            --template <path>        CloudFormation template file (YAML/JSON) to audit directly
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -2918,6 +3061,7 @@ module Veltrunode
             guardrails check           # Check application compliance against organization SCP guardrails
             guardrails init [PATH]     # Generate a starter organization guardrails file (.veltrunode/guardrails.yml)
             oidc setup                 # Generate CloudFormation template for CI OIDC IAM Role (GitHub/GitLab)
+            compliance [check|report]  # Audit CloudFormation template against CIS / PCI-DSS & export Markdown/PDF report
         HELP
 
         if @options[:format] == :json
@@ -2958,7 +3102,9 @@ module Veltrunode
             { name: 'guardrails init [PATH]',
               description: 'Generate a starter organization guardrails file (.veltrunode/guardrails.yml)' },
             { name: 'oidc setup',
-              description: 'Generate CloudFormation template for CI OIDC IAM Role (GitHub/GitLab)' }
+              description: 'Generate CloudFormation template for CI OIDC IAM Role (GitHub/GitLab)' },
+            { name: 'compliance [check|report]',
+              description: 'Audit CloudFormation template against CIS / PCI-DSS & export Markdown/PDF report' }
           ]
           output_json_success({ 'commands' => commands }, command: 'help')
         else

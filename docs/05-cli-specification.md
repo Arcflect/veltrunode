@@ -223,6 +223,23 @@ CI/CD（GitHub Actions / GitLab CI）から永続的な AWS IAM アクセスキ�
   - `--snippet`: GitHub Actions / GitLab CI 向けワークフロー設定スニペットのみを出力
   - `--format <text|json>`: 出力形式（`json` 指定時はテンプレート YAML・Trust Policy・Deployment Policy・CI スニペットを含む構造化 JSON を出力）
 
+### `veltrunode compliance [check|report]`
+生成された CloudFormation テンプレート（または `--template` で指定した YAML/JSON テンプレート）が **CIS AWS Foundations Benchmark v3.0** および **PCI-DSS v4.0** のセキュリティ基準（暗号化、ログ保存、最小権限、パブリックアクセス遮断）に適合しているかを監査し、具体的な修正サジェスト付きの **Markdown / PDF / JSON 監査レポート** を出力します。
+
+- **サブコマンド**:
+  - `veltrunode compliance check`: コンプライアンス検証を実行しサマリーと修正サジェストを表示
+  - `veltrunode compliance report`: 監査レポートを生成（`--output report.md` / `--output report.pdf` / `--report-format markdown`）
+- **オプション**:
+  - `--standard <all|cis|pci-dss>`（エイリアス: `--framework`）: 評価基準の指定（デフォルト: `all`）
+  - `--output, -o <path>`: 監査レポートの出力先パス（拡張子 `.md` / `.pdf` / `.json` から出力形式を自動判定）
+  - `--report-format <text|markdown|pdf|json>`: 監査レポート形式の明示指定（`--output` 未指定で `markdown` を指定すると標準出力に Markdown レポートを出力）
+  - `--template <path>`: 任意の CloudFormation テンプレート（YAML/JSON）を直接監査（`Veltrunodefile` 不要）
+  - `--strict`: `WARN` 項目もコンプライアンス違反として終了コード `8` で終了
+  - `--stage <stage>` / `--region <region>` / `--file <path>` / `--format <text|json>`: 共通オプション
+- **終了コード**:
+  - 適合時: `0`
+  - 違反検出時（`FAIL` あり、または `--strict` で `WARN` あり）: `8`（`EXIT_POLICY_VIOLATION`、`--output` 指定時はレポートファイル書き出し後に終了）
+
 ## 終了コード (Exit Codes)
 
 - 0: 成功
