@@ -27,12 +27,12 @@ permissions:
 
 jobs:
   rspec-macos:
-    name: RSpec (macos-latest, arm64, Ruby 3.4, Lambda ruby3.4)
+    name: RSpec (macos-15, arm64, Ruby 3.4, Lambda ruby3.4)
     if: >-
       (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'bump-version/')) ||
       (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'chore: bump version to')) ||
       github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 25
 
     steps:
