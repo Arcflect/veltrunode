@@ -24,7 +24,7 @@ jobs:
       pull-requests: read
     steps:
       - name: Update Release Drafter draft
-        uses: release-drafter/release-drafter@v7
+        uses: release-drafter/release-drafter@v8
         with:
           config-name: release-drafter-config.yml
           publish: false
@@ -216,7 +216,7 @@ jobs:
           fi
 
       - name: Update Release Drafter draft
-        uses: release-drafter/release-drafter@v7
+        uses: release-drafter/release-drafter@v8
         with:
           config-name: release-drafter-config.yml
           publish: false
