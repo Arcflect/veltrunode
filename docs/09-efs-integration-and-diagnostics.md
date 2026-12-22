@@ -335,6 +335,26 @@ end
 - **自動クリーンアップ**:
   - ベンチマーク実行時に作成された一時テストディレクトリ・ファイル（`.veltrunode_bench_*`）および一時ベンチマーク用 Lambda 関数は、測定完了後（エラー発生時を含む）に `ensure` ブロックで確実に自動削除されます。
 
+## EFS ライフサイクルコストシミュレーション (`veltrunode efs cost`)
+
+`veltrunode efs cost [NAME]` コマンド（`Veltrunode::AWS::EfsCostSimulator`）は、現在の EFS 保存データ量（AWS `EfsQuotaInspector` から自動取得、または `--size-gb` によるオフライン試算）とアクセス頻度プロファイルに基づき、**Standard / Infrequent Access (IA) / Archive** 各ストレージクラスの月額費用および最適な `transition_to_ia` 日数（1日, 7日, 14日, 30日, 60日, 90日）をシミュレーションします。
+
+```bash
+# 実 AWS 環境の EFS 使用量からライフサイクル削減効果を試算
+veltrunode efs cost shared_storage
+
+# AWS 接続不要のオフライン試算（例: 500 GB、一般的アクセス頻度、東京リージョン）
+veltrunode efs cost shared_storage --size-gb 500 --access-pattern balanced --region ap-northeast-1
+
+# コールドデータ中心ワークロード（ログ/アーカイブ）や One Zone ストレージの試算（JSON 出力）
+veltrunode efs cost --size-gb 1000 --access-pattern cold --storage-class one-zone --format json
+```
+
+- **試算レポート内容**:
+  - **Standard vs IA vs Archive 月額費用比較**: ストレージ費用・IA/Archive 再アクセス課金（Read / Write リハイドレーション）・月額合計・月間/年間削減見込み（USD・%）
+  - **`transition_to_ia` 日数別比較**: `AFTER_1_DAY`〜`AFTER_90_DAYS` ごとの移行データ量・アクセス課金トレードオフと最適日数の推奨（`cold` → `AFTER_7_DAYS`、`balanced` → `AFTER_14_DAYS`、`hot` → `AFTER_30_DAYS` 等）
+  - **推奨 `Veltrunodefile` DSL スニペット**: そのままコピーして適用できる `lifecycle_policies` ブロックを自動生成
+
 ## ローカル EFS エミュレーション（Docker NFS サーバー）
 
 AWS へ毎回デプロイせずに Lambda + EFS のファイル読み書きおよび POSIX UID/GID パーミッション挙動を高速にローカル検証するため、Docker 上で NFSv4 サーバーコンテナを起動し、`veltrunode invoke local` 実行時に Lambda 実行コンテナへ自動バインドする機能を提供します（`Veltrunode::Local::EfsNfsServer` / `Veltrunode::Runner::DockerLambdaRunner` / `Veltrunode::Local::PosixPermissionChecker`）。

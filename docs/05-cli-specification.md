@@ -276,6 +276,20 @@ AWS Lambda Power Tuning を CLI から実行し、複数のメモリ設定（128
   - `--no-parallel`: 並列実行を無効化して逐次ベンチマークを実行
   - `--region <region>` / `--stage <stage>` / `--file <path>` / `--format <text|json>`: 共通オプション
 
+### `veltrunode efs cost [NAME]`
+EFS の保存データ量とアクセス頻度に基づき、Standard / Infrequent Access (IA) / Archive ストレージクラスの月額費用と最適な `transition_to_ia` 日数（7日, 14日, 30日等）をシミュレーションし、試算レポートおよび推奨 `lifecycle_policies` DSL スニペットを表示します。
+
+- **引数**:
+  - `NAME`（任意）: 対象 EFS マウント名またはファイルシステム ID（`--size-gb` 指定時は表示名として使用）
+- **オプション**:
+  - `--size-gb <num>`: 総データ量（GB）を指定してオフライン試算（省略時は AWS EFS から実データ量を自動取得）
+  - `--access-pattern <hot|balanced|cold>`: アクセス頻度プロファイル（デフォルト: `balanced`）
+  - `--hot-ratio <0..100>`: アクティブに頻繁アクセスされるデータ割合（%）の上書き指定
+  - `--monthly-read-gb <num>`: 月間データ読み取り量（GB）の明示指定
+  - `--storage-class <standard|one-zone>`: EFS ストレージ冗長種別（デフォルト: `standard`）
+  - `--archive-days <days>`: Archive 移行日数の指定（デフォルト: `90`）
+  - `--region <region>` / `--file <path>` / `--format <text|json>`: 共通オプション
+
 ## 終了コード (Exit Codes)
 
 - 0: 成功

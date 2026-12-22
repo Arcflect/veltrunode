@@ -100,6 +100,8 @@ module Veltrunode
           execute_efs_quota
         elsif match_command?('efs bench')
           execute_efs_bench
+        elsif match_command?('efs cost') || match_command?('efs simulate') || match_command?('efs lifecycle-cost')
+          execute_efs_cost
         elsif match_command?('vpc verify') || match_command?('vpc check')
           execute_vpc_verify
         elsif match_command?('layer inspect')
@@ -547,6 +549,7 @@ module Veltrunode
         parse_compliance_options!
         parse_local_efs_options!
         parse_tune_options!
+        parse_efs_cost_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -2887,6 +2890,110 @@ module Veltrunode
         @argv.delete('--no-parallel')
       end
 
+      def parse_efs_cost_options!
+        extract_single_option('--size-gb', :efs_size_gb)
+        extract_single_option('--access-pattern', :efs_access_pattern)
+        extract_single_option('--hot-ratio', :efs_hot_ratio)
+        extract_single_option('--monthly-read-gb', :efs_monthly_read_gb)
+        extract_single_option('--storage-class', :efs_storage_class)
+        extract_single_option('--archive-days', :efs_archive_days)
+      end
+
+      def execute_efs_cost
+        @current_command = 'efs cost'
+        name = @argv.first
+        application = nil
+        begin
+          application = load_application!
+        rescue StandardError
+          # Veltrunodefile がない場合でも --size-gb またはリージョン内の EFS から試算可能
+        end
+
+        sim_opts = {
+          target_name: name,
+          size_gb: @options[:efs_size_gb],
+          access_pattern: @options[:efs_access_pattern] || 'balanced',
+          hot_ratio_pct: @options[:efs_hot_ratio],
+          monthly_read_gb: @options[:efs_monthly_read_gb],
+          storage_class: @options[:efs_storage_class] || 'standard',
+          aws_region: @options[:region]
+        }
+        sim_opts[:archive_days] = @options[:efs_archive_days] if @options[:efs_archive_days]
+
+        report = Veltrunode::AWS::EfsCostSimulator.simulate(application, **sim_opts)
+        unless report.success?
+          first_err = report.diagnostics.find { |d| d.severity == :error }
+          code = first_err&.code == 'VLT-AWS-AUTH-001' ? EXIT_AWS_AUTH_FAILED : EXIT_INVALID_INPUT
+          msg = first_err ? first_err.summary : 'EFS cost simulation failed.'
+          return handle_error(msg, code, diagnostics: report.diagnostics, data: report.to_h)
+        end
+
+        if @options[:format] == :json
+          output_json_success(report.to_h, report.diagnostics)
+        else
+          output_efs_cost_text(report)
+        end
+        EXIT_SUCCESS
+      rescue ArgumentError, Veltrunode::Error => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def output_efs_cost_text(report)
+        $stdout.puts '=' * 94
+        $stdout.puts "  Veltrunode EFS Lifecycle Cost Simulation Report (#{report.target_name})"
+        $stdout.puts '=' * 94
+        $stdout.puts "Data Source:    #{report.data_source} | Region: #{report.region} (#{report.storage_class})"
+        $stdout.puts "Total Data:     #{format('%<gb>.2f', gb: report.total_gb)} GB " \
+                     "(Access Pattern: #{report.access_pattern}, Hot Ratio: #{report.hot_ratio_pct}%)"
+        p_tbl = report.pricing
+        $stdout.puts "Unit Rates:     Standard=$#{p_tbl[:standard]}/GB | IA=$#{p_tbl[:ia]}/GB | " \
+                     "Archive=$#{p_tbl[:archive]}/GB | Read=$#{p_tbl[:read]}/GB"
+        $stdout.puts ''
+
+        $stdout.puts '1. Monthly Cost Comparison (Standard vs IA vs Archive):'
+        $stdout.puts '  Plan                                      | Std GB  | IA GB   | Arc GB  ' \
+                     '| Monthly   | Savings/mo      | Annual'
+        $stdout.puts "  #{'-' * 106}"
+        report.class_comparison.each do |sc|
+          sav_str = format('$%<sav>6.2f (%<pct>4.1f%%)', sav: sc.monthly_savings_usd, pct: sc.savings_pct).rjust(15)
+          $stdout.puts "  #{sc.label.ljust(41)} | " \
+                       "#{format('%<std>7.1f', std: sc.standard_gb)} | " \
+                       "#{format('%<ia>7.1f', ia: sc.ia_gb)} | " \
+                       "#{format('%<arc>7.1f', arc: sc.archive_gb)} | " \
+                       "#{format('$%<tot>8.2f', tot: sc.total_monthly_usd)} | " \
+                       "#{sav_str} | " \
+                       "#{format('$%<ann>8.2f', ann: sc.annual_savings_usd)}"
+        end
+
+        $stdout.puts ''
+        $stdout.puts '2. transition_to_ia Days Simulation:'
+        $stdout.puts '  Policy        | IA GB   | Storage   | Access    | Total/mo  | Savings  | Cost Profile'
+        $stdout.puts "  #{'-' * 88}"
+        baseline = [report.standard_only_scenario.total_monthly_usd, 0.01].max
+        report.ia_day_scenarios.each do |sc|
+          bar_len = [(sc.total_monthly_usd / baseline * 20).round, 20].min
+          bar = '#' * [bar_len, 1].max
+          mark = sc.transition_to_ia_days == report.recommended_transition_to_ia_days ? ' [RECOMMENDED]' : ''
+          $stdout.puts "  #{sc.transition_to_ia_policy.ljust(13)} | " \
+                       "#{format('%<ia>7.1f', ia: sc.ia_gb)} | " \
+                       "#{format('$%<st>8.2f', st: sc.storage_cost_usd)} | " \
+                       "#{format('$%<ac>8.2f', ac: sc.access_cost_usd)} | " \
+                       "#{format('$%<tot>8.2f', tot: sc.total_monthly_usd)} | " \
+                       "#{format('%<pct>6.1f%%', pct: sc.savings_pct)} | #{bar}#{mark}"
+        end
+
+        $stdout.puts ''
+        $stdout.puts "Recommended Policy: transition_to_ia: '#{report.recommended_transition_to_ia_policy}', " \
+                     "transition_to_archive: '#{report.recommended_transition_to_archive_policy}'"
+        $stdout.puts 'Veltrunodefile Snippet:'
+        report.dsl_snippet.each_line { |line| $stdout.puts "  #{line}" }
+        report.diagnostics.each do |diag|
+          $stdout.puts "[WARN] [#{diag.code}] #{diag.summary}"
+          $stdout.puts "       Suggested action: #{diag.suggested_action}"
+        end
+        $stdout.puts '=' * 94
+      end
+
       def execute_tune
         @current_command = 'tune'
         fn_name = @argv.first
@@ -3395,6 +3502,12 @@ module Veltrunode
             --state-machine <arn>    AWS Lambda Power Tuning Step Functions State Machine ARN
             --apply                  Automatically apply recommended memory value to Veltrunodefile
             --no-parallel            Run tune benchmarks sequentially instead of in parallel
+            --size-gb <num>          Total EFS dataset size in GB for offline efs cost simulation
+            --access-pattern <mode>  EFS access frequency profile (hot|balanced|cold, default: balanced)
+            --hot-ratio <0..100>     Percentage of actively accessed hot data for efs cost
+            --monthly-read-gb <num>  Monthly read volume in GB for efs cost simulation
+            --storage-class <type>   EFS storage redundancy class (standard|one-zone, default: standard)
+            --archive-days <days>    Archive transition threshold in days for efs cost (default: 90)
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -3417,6 +3530,7 @@ module Veltrunode
             efs verify NAME            # Verify EFS access and configuration
             efs quota [NAME]           # Display EFS storage breakdown (Standard / IA) and regional quotas
             efs bench NAME             # Run EFS 4KB random and 1MB sequential I/O benchmark via Lambda
+            efs cost [NAME]            # Simulate EFS Standard/IA/Archive monthly cost & recommend transition_to_ia days
             vpc verify [NAME]          # Verify VPC route tables, endpoints (S3/ECR/Logs), peering, TGW, and private DNS
             layer inspect NAME         # Inspect Lambda Layer version
             layer tree [NAME]          # Display ASCII dependency tree of functions, layers, and gems
@@ -3456,6 +3570,8 @@ module Veltrunode
               description: 'Display EFS storage breakdown (Standard / IA) and regional quotas' },
             { name: 'efs bench NAME',
               description: 'Run EFS 4KB random and 1MB sequential I/O benchmark via Lambda' },
+            { name: 'efs cost [NAME]',
+              description: 'Simulate EFS Standard/IA/Archive monthly cost & recommend transition_to_ia days' },
             { name: 'vpc verify [NAME]',
               description: 'Verify VPC route tables, endpoints (S3/ECR/Logs), peering, TGW, and private DNS' },
             { name: 'layer inspect NAME', description: 'Inspect Lambda Layer version' },
