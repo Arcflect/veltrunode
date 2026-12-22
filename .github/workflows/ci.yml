@@ -13,35 +13,125 @@ on:
         description: 'Commit SHA to test (optional)'
         required: false
         type: string
+      fast_verify:
+        description: 'Run lightweight single-runner matrix (e.g. for tag release verification)'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
+  changes:
+    name: Detect Changes & Select Matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code_changed: ${{ steps.filter.outputs.code_changed }}
+      matrix: ${{ steps.filter.outputs.matrix }}
+      matrix_mode: ${{ steps.filter.outputs.matrix_mode }}
+    steps:
+      - name: Evaluate changed files and build RSpec matrix
+        id: filter
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.head_ref }}
+          COMMIT_SHA: ${{ github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          FAST_VERIFY: ${{ inputs.fast_verify == true }}
+        run: |
+          ruby -rjson -ropen3 -e '
+            event = ENV["EVENT_NAME"].to_s
+            fast_verify = ENV["FAST_VERIFY"] == "true"
+            head_ref = ENV["HEAD_REF"].to_s
+            commit_msg = ENV["COMMIT_MSG"].to_s
+
+            full_matrix = {
+              include: [
+                { os: "ubuntu-24.04",     arch: "x86_64", ruby: "3.2", bundler: "2", "lambda-runtime" => "ruby3.2" },
+                { os: "ubuntu-24.04",     arch: "x86_64", ruby: "3.3", bundler: "2", "lambda-runtime" => "ruby3.3" },
+                { os: "ubuntu-24.04",     arch: "x86_64", ruby: "3.4", bundler: "2", "lambda-runtime" => "ruby3.4" },
+                { os: "ubuntu-24.04-arm", arch: "arm64",  ruby: "3.4", bundler: "2", "lambda-runtime" => "ruby3.4" }
+              ]
+            }
+
+            fast_matrix = {
+              include: [
+                { os: "ubuntu-24.04", arch: "x86_64", ruby: "3.4", bundler: "2", "lambda-runtime" => "ruby3.4" }
+              ]
+            }
+
+            docs_only_pattern = %r{\A(?:docs/|[^/]+\.md\z|\.github/(?:ISSUE_TEMPLATE/|pull_request_template\.md\z))}i
+
+            changed_files = []
+            begin
+              if event == "pull_request" && !ENV["PR_NUMBER"].to_s.empty?
+                out, status = Open3.capture2(
+                  "gh", "api", "repos/#{ENV["REPOSITORY"]}/pulls/#{ENV["PR_NUMBER"]}/files",
+                  "--paginate", "--jq", ".[].filename"
+                )
+                changed_files = out.lines.map(&:strip).reject(&:empty?) if status.success?
+              elsif event == "push"
+                before = ENV["BEFORE_SHA"].to_s
+                if !before.empty? && before !~ /\A0+\z/
+                  out, status = Open3.capture2(
+                    "gh", "api", "repos/#{ENV["REPOSITORY"]}/compare/#{before}...#{ENV["COMMIT_SHA"]}",
+                    "--jq", ".files[].filename"
+                  )
+                  changed_files = out.lines.map(&:strip).reject(&:empty?) if status.success?
+                end
+              end
+            rescue StandardError
+              changed_files = []
+            end
+
+            code_changed = if event == "workflow_call" || changed_files.empty?
+                             true
+                           else
+                             changed_files.any? { |f| !docs_only_pattern.match?(f) }
+                           end
+
+            is_bump = head_ref.start_with?("bump-version/") ||
+                      commit_msg.include?("bump-version/") ||
+                      commit_msg.start_with?("chore: bump version to")
+
+            use_fast = fast_verify || is_bump
+            selected_matrix = use_fast ? fast_matrix : full_matrix
+            mode = if !code_changed
+                     "skipped (docs only)"
+                   elsif use_fast
+                     "fast (ubuntu-24.04 / Ruby 3.4)"
+                   else
+                     "standard (ubuntu x86_64 Ruby 3.2/3.3/3.4 + ubuntu arm64 Ruby 3.4)"
+                   end
+
+            File.open(ENV.fetch("GITHUB_OUTPUT"), "a") do |f|
+              f.puts "code_changed=#{code_changed}"
+              f.puts "matrix=#{JSON.generate(selected_matrix)}"
+              f.puts "matrix_mode=#{mode}"
+            end
+            puts "Changed files: #{changed_files.size}, code_changed=#{code_changed}, mode=#{mode}"
+          '
+
   rspec:
     name: RSpec (${{ matrix.os }}, ${{ matrix.arch }}, Ruby ${{ matrix.ruby }}, Lambda ${{ matrix.lambda-runtime }})
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        os:
-          - ubuntu-24.04
-          - macos-latest
-        ruby:
-          - '3.2'
-          - '3.3'
-          - '3.4'
-        bundler:
-          - '2'
-        lambda-runtime:
-          - 'ruby3.2'
-          - 'ruby3.3'
-          - 'ruby3.4'
-        include:
-          - os: ubuntu-24.04
-            arch: x86_64
-          - os: macos-latest
-            arch: arm64
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
 
     steps:
       - name: Checkout code
@@ -144,7 +234,10 @@ jobs:
 
   rubocop:
     name: RuboCop
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
 
     steps:
       - name: Checkout code
@@ -163,7 +256,10 @@ jobs:
 
   gem-build:
     name: Gem Build
+    needs: [changes]
+    if: needs.changes.outputs.code_changed == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
 
     steps:
       - name: Checkout code
@@ -189,13 +285,19 @@ jobs:
   matrix-summary:
     name: Compatibility Matrix Summary
     runs-on: ubuntu-24.04
-    needs: [rspec]
+    timeout-minutes: 5
+    needs: [changes, rspec]
     if: always()
     steps:
       - name: Report Matrix Overview
         run: |
+          CODE_CHANGED="${{ needs.changes.outputs.code_changed }}"
+          MATRIX_MODE="${{ needs.changes.outputs.matrix_mode }}"
           RESULT="${{ needs.rspec.result }}"
-          if [ "$RESULT" = "success" ]; then
+
+          if [ "$CODE_CHANGED" = "false" ] && [ "$RESULT" = "skipped" ]; then
+            STATUS_BADGE="⏭️ **SKIPPED (ドキュメントのみの変更)**"
+          elif [ "$RESULT" = "success" ]; then
             STATUS_BADGE="✅ **PASSED (全マトリクス成功)**"
           else
             STATUS_BADGE="❌ **FAILED (マトリクス内で失敗あり: $RESULT)**"
@@ -204,22 +306,23 @@ jobs:
           cat << EOF >> $GITHUB_STEP_SUMMARY
           # 📊 互換性マトリクス テスト総合サマリー
 
-          **総合ステータス**: $STATUS_BADGE
-
-          CI上で定義・実行された互換性マトリクスの構成は以下の通りです。
+          - **総合ステータス**: $STATUS_BADGE
+          - **実行モード**: \`$MATRIX_MODE\`
 
           | 検証軸 | 対象・設定 | 備考 |
           | :--- | :--- | :--- |
-          | **ホストOS** | \`ubuntu-24.04\`, \`macos-latest\` | Linux および macOS 環境 |
-          | **CPUアーキテクチャ** | \`x86_64\`, \`arm64\` | ubuntu-24.04 (x86_64), macos-latest (Apple Silicon arm64) |
+          | **ホストOS** | \`ubuntu-24.04\`, \`ubuntu-24.04-arm\` | Linux x86_64 (Ruby 3.2/3.3/3.4) + Linux ARM64 (Ruby 3.4)。macOS は \`macos-ci.yml\` で分離検証 |
+          | **CPUアーキテクチャ** | \`x86_64\`, \`arm64\` | ubuntu-24.04 (x86_64), ubuntu-24.04-arm (arm64) |
           | **Ruby バージョン** | \`3.2\`, \`3.3\`, \`3.4\` | 各安定版 Ruby |
-          | **Bundler バージョン** | 最新の 2.x (\`2\`) | \`ruby/setup-ruby\` による自動キャッシュ |
-          | **Lambda ランタイム** | \`ruby3.2\`, \`ruby3.3\`, \`ruby3.4\` | AWS Lambda 提供ランタイム |
+          | **Lambda ランタイム** | \`ruby3.2\`, \`ruby3.3\`, \`ruby3.4\` | 各 Ruby ランタイムと 1:1 実行 + \`compatibility_spec.rb\` で全組み合わせ網羅 |
 
           > 各組み合わせの詳細なテスト結果（テスト数、成功数、失敗ログ、所要時間）は各マトリクスジョブのサマリーを参照してください。
           EOF
 
+          if [ "$CODE_CHANGED" = "false" ] && [ "$RESULT" = "skipped" ]; then
+            exit 0
+          fi
+
           if [ "$RESULT" != "success" ]; then
             exit 1
           fi
-

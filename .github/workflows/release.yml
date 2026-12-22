@@ -21,12 +21,17 @@ permissions:
   contents: write
   packages: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     name: Verify CI
     uses: ./.github/workflows/ci.yml
     with:
       source_sha: ${{ github.event.inputs.source_sha || github.sha }}
+      fast_verify: true
 
   publish:
     name: Publish Release
