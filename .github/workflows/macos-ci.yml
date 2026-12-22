@@ -1,25 +1,28 @@
 name: macOS Compatibility CI
 
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - '.github/ISSUE_TEMPLATE/**'
-  pull_request:
-    branches:
-      - main
-    types: [opened, synchronize, reopened]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner image'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-latest
+      ruby_version:
+        description: 'Ruby version to test'
+        required: false
+        default: '3.4'
+        type: choice
+        options:
+          - '3.4'
+          - '3.3'
+          - '3.2'
 
 concurrency:
-  group: macos-ci-${{ github.event.pull_request.number || github.ref }}
+  group: macos-ci-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -27,12 +30,8 @@ permissions:
 
 jobs:
   rspec-macos:
-    name: RSpec (macos-15, arm64, Ruby 3.4, Lambda ruby3.4)
-    if: >-
-      (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'bump-version/')) ||
-      (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'chore: bump version to')) ||
-      github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    name: RSpec (${{ inputs.runner || 'macos-15' }}, arm64, Ruby ${{ inputs.ruby_version || '3.4' }})
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 25
 
     steps:
@@ -42,13 +41,13 @@ jobs:
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version: '3.4'
+          ruby-version: ${{ inputs.ruby_version || '3.4' }}
           bundler: '2'
           bundler-cache: true
 
       - name: Run RSpec on macOS (arm64)
         env:
-          VELTRUNODE_TEST_LAMBDA_RUNTIME: ruby3.4
+          VELTRUNODE_TEST_LAMBDA_RUNTIME: ruby${{ inputs.ruby_version || '3.4' }}
           VELTRUNODE_TEST_ARCH: arm64
         run: |
           mkdir -p tmp

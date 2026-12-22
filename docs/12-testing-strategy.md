@@ -177,8 +177,8 @@ Veltrunode では、マルチプラットフォームおよび複数のランタ
 - **最適化されたマトリクス構成（通常 4 ジョブ、すべて高速 Linux ランナー）**:
   - `ubuntu-24.04`（`x86_64`）で Ruby `3.2` / `3.3` / `3.4`（各対応 Lambda ランタイム `ruby3.2` / `ruby3.3` / `ruby3.4` と 1:1 対応）を実行し、`ubuntu-24.04-arm`（`arm64`）で代表バージョン Ruby `3.4` を実行します。
   - すべての `lambda-runtime × architecture`（6 通り）のコンパイル互換性は、`spec/compatibility_spec.rb` が 1 回の RSpec 実行内で全組み合わせを網羅検証します。
-- **macOS 検証の非ブロッキング分離 (`.github/workflows/macos-ci.yml`)**:
-  - `macos-latest`（`macos-26`）のランナー起動待ちによる PR マージ滞留を防ぐため、macOS 互換テストは安定プール `macos-15`（Apple Silicon / `arm64`）を使用する独立ワークフロー `macos-ci.yml` に分離しています（毎 PR・`main` push・手動 `workflow_dispatch` で非ブロッキング自動実行。ドキュメントのみの変更や `bump-version/*` は自動スキップ）。
+- **macOS 検証の分離・手動実行化 (`.github/workflows/macos-ci.yml`)**:
+  - macOS ホスト型ランナーのキュー滞留を避けるため、macOS 互換テストは独立ワークフロー `macos-ci.yml` に分離し、手動実行（`workflow_dispatch`）のみとしています（必要に応じて Actions 画面または `gh workflow run macos-ci.yml` から任意の Ruby バージョン／macOS イメージで実行可能）。
 - **変更内容に応じた実行制御 (`changes` ジョブ)**:
   - `docs/**` や `*.md` のみのドキュメント変更では RSpec / RuboCop / Gem Build をスキップし、`matrix-summary` を即時成功させます。
   - 自動生成される `bump-version/*` PR およびタグリリース時の `release.yml` (`fast_verify: true`) では、`ubuntu-24.04` / Ruby `3.4` の軽量検証（1 ジョブ）を実行します。
