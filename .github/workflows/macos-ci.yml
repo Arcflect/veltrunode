@@ -1,0 +1,76 @@
+name: macOS Compatibility CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner image'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-latest
+      ruby_version:
+        description: 'Ruby version to test'
+        required: false
+        default: '3.4'
+        type: choice
+        options:
+          - '3.4'
+          - '3.3'
+          - '3.2'
+
+concurrency:
+  group: macos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rspec-macos:
+    name: RSpec (${{ inputs.runner || 'macos-15' }}, arm64, Ruby ${{ inputs.ruby_version || '3.4' }})
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ inputs.ruby_version || '3.4' }}
+          bundler: '2'
+          bundler-cache: true
+
+      - name: Run RSpec on macOS (arm64)
+        env:
+          VELTRUNODE_TEST_LAMBDA_RUNTIME: ruby${{ inputs.ruby_version || '3.4' }}
+          VELTRUNODE_TEST_ARCH: arm64
+        run: |
+          mkdir -p tmp
+          bundle exec rspec --format progress --format json --out tmp/rspec_results.json
+
+      - name: Generate macOS Test Summary
+        if: always()
+        run: |
+          ruby -rjson -e '
+            results_file = "tmp/rspec_results.json"
+            if File.exist?(results_file)
+              data = JSON.parse(File.read(results_file))
+              summary = data["summary"] || {}
+              total = summary["example_count"] || 0
+              failures = summary["failure_count"] || 0
+              pending = summary["pending_count"] || 0
+              passed = total - failures - pending
+              duration = summary["duration"] ? "#{summary["duration"].round(2)}s" : "N/A"
+              badge = failures > 0 ? "❌ **FAILED**" : "✅ **PASSED**"
+              File.open(ENV.fetch("GITHUB_STEP_SUMMARY"), "a") do |f|
+                f.puts "## 🍎 macOS (Apple Silicon / arm64) 互換性テスト: #{badge}"
+                f.puts ""
+                f.puts "- Ruby: `#{RUBY_VERSION}` | Examples: #{total} (Passed: #{passed}, Failed: #{failures}, Pending: #{pending}) | Duration: #{duration}"
+              end
+            end
+          '
