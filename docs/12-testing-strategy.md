@@ -172,11 +172,17 @@ Veltrunode では、マルチプラットフォームおよび複数のランタ
 
 ### CI（GitHub Actions）でのマトリクス実行仕様
 
-`.github/workflows/ci.yml` において、`strategy.matrix` により各軸の組み合わせが並列実行されます。
+`.github/workflows/ci.yml` では、CI キューの滞留を防ぎつつマルチプラットフォーム・マルチバージョンの品質を担保するため、以下の戦略でマトリクスを構成しています。
 
-- **フェイルファスト無効化 (`fail-fast: false`)**: いずれかのプラットフォームやランタイムでテストが失敗した場合でも、他のすべてのマトリクスジョブの実行を継続し、全組み合わせの互換性状態を一度に把握可能。
-- **アーキテクチャの明示的割り当て (`include`)**: `ubuntu-24.04` に対して `x86_64`、`macos-latest` に対して `arm64` をマッピングし、ランナーが備える CPU アーキテクチャを正確にテストへ伝達。
-- **環境変数の受け渡し**: 各ジョブで `VELTRUNODE_TEST_LAMBDA_RUNTIME`（`ruby3.2`, `ruby3.3`, `ruby3.4`）および `VELTRUNODE_TEST_ARCH`（`x86_64`, `arm64`）を設定し、テストスイート（`spec/compatibility_spec.rb`）が対象環境でのモデル生成、ABI 解決、CloudFormation テンプレート生成の整合性を自動検証。
+- **最適化されたマトリクス構成（通常 4 ジョブ）**:
+  - `ubuntu-24.04`（`x86_64`）で Ruby `3.2` / `3.3` / `3.4`（各対応 Lambda ランタイム `ruby3.2` / `ruby3.3` / `ruby3.4` と 1:1 対応）を実行し、`macos-latest`（`arm64`）で代表バージョン Ruby `3.4` を実行します。
+  - すべての `lambda-runtime × architecture`（6 通り）のコンパイル互換性は、`spec/compatibility_spec.rb` が 1 回の RSpec 実行内で全組み合わせを網羅検証します。
+- **変更内容に応じた実行制御 (`changes` ジョブ)**:
+  - `docs/**` や `*.md` のみのドキュメント変更では RSpec / RuboCop / Gem Build をスキップし、`matrix-summary` を即時成功させます。
+  - 自動生成される `bump-version/*` PR およびタグリリース時の `release.yml` (`fast_verify: true`) では、`ubuntu-24.04` / Ruby `3.4` の軽量検証（1 ジョブ）を実行します。
+- **滞留防止 (`concurrency`)**:
+  - 同一 PR への連続 push 時は `cancel-in-progress: true` により古い実行を自動キャンセルし、`main` push やリリース時は完了まで保護します。
+- **フェイルファスト無効化 (`fail-fast: false`)**: いずれかのプラットフォームやランタイムでテストが失敗した場合でも、他のマトリクスジョブの実行を継続して全体の互換性状態を把握可能にします。
 
 ### テスト結果サマリーの出力
 
