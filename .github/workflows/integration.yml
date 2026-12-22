@@ -16,10 +16,15 @@ permissions:
   id-token: write
   contents: read
 
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   integration:
     name: E2E Integration Tests (Ubuntu, Ruby 3.4)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
 
     steps:
       - name: Checkout code
