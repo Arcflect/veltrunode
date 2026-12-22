@@ -58,10 +58,10 @@ jobs:
 
             full_matrix = {
               include: [
-                { os: "ubuntu-24.04", arch: "x86_64", ruby: "3.2", bundler: "2", "lambda-runtime" => "ruby3.2" },
-                { os: "ubuntu-24.04", arch: "x86_64", ruby: "3.3", bundler: "2", "lambda-runtime" => "ruby3.3" },
-                { os: "ubuntu-24.04", arch: "x86_64", ruby: "3.4", bundler: "2", "lambda-runtime" => "ruby3.4" },
-                { os: "macos-latest", arch: "arm64",  ruby: "3.4", bundler: "2", "lambda-runtime" => "ruby3.4" }
+                { os: "ubuntu-24.04",     arch: "x86_64", ruby: "3.2", bundler: "2", "lambda-runtime" => "ruby3.2" },
+                { os: "ubuntu-24.04",     arch: "x86_64", ruby: "3.3", bundler: "2", "lambda-runtime" => "ruby3.3" },
+                { os: "ubuntu-24.04",     arch: "x86_64", ruby: "3.4", bundler: "2", "lambda-runtime" => "ruby3.4" },
+                { os: "ubuntu-24.04-arm", arch: "arm64",  ruby: "3.4", bundler: "2", "lambda-runtime" => "ruby3.4" }
               ]
             }
 
@@ -112,7 +112,7 @@ jobs:
                    elsif use_fast
                      "fast (ubuntu-24.04 / Ruby 3.4)"
                    else
-                     "standard (ubuntu Ruby 3.2/3.3/3.4 + macOS Ruby 3.4)"
+                     "standard (ubuntu x86_64 Ruby 3.2/3.3/3.4 + ubuntu arm64 Ruby 3.4)"
                    end
 
             File.open(ENV.fetch("GITHUB_OUTPUT"), "a") do |f|
@@ -311,8 +311,8 @@ jobs:
 
           | 検証軸 | 対象・設定 | 備考 |
           | :--- | :--- | :--- |
-          | **ホストOS** | \`ubuntu-24.04\`, \`macos-latest\` | Linux (Ruby 3.2/3.3/3.4) + macOS arm64 (Ruby 3.4) |
-          | **CPUアーキテクチャ** | \`x86_64\`, \`arm64\` | ubuntu-24.04 (x86_64), macos-latest (Apple Silicon arm64) |
+          | **ホストOS** | \`ubuntu-24.04\`, \`ubuntu-24.04-arm\` | Linux x86_64 (Ruby 3.2/3.3/3.4) + Linux ARM64 (Ruby 3.4)。macOS は \`macos-ci.yml\` で分離検証 |
+          | **CPUアーキテクチャ** | \`x86_64\`, \`arm64\` | ubuntu-24.04 (x86_64), ubuntu-24.04-arm (arm64) |
           | **Ruby バージョン** | \`3.2\`, \`3.3\`, \`3.4\` | 各安定版 Ruby |
           | **Lambda ランタイム** | \`ruby3.2\`, \`ruby3.3\`, \`ruby3.4\` | 各 Ruby ランタイムと 1:1 実行 + \`compatibility_spec.rb\` で全組み合わせ網羅 |
 

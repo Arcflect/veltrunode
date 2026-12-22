@@ -1,0 +1,77 @@
+name: macOS Compatibility CI
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.github/ISSUE_TEMPLATE/**'
+  pull_request:
+    branches:
+      - main
+    types: [labeled, synchronize, reopened]
+  schedule:
+    # 毎週月曜日 03:00 UTC に macOS (Apple Silicon) 互換性を定期検証
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: macos-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rspec-macos:
+    name: RSpec (macos-latest, arm64, Ruby 3.4, Lambda ruby3.4)
+    if: >-
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-macos')) ||
+      (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'chore: bump version to')) ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.4'
+          bundler: '2'
+          bundler-cache: true
+
+      - name: Run RSpec on macOS (arm64)
+        env:
+          VELTRUNODE_TEST_LAMBDA_RUNTIME: ruby3.4
+          VELTRUNODE_TEST_ARCH: arm64
+        run: |
+          mkdir -p tmp
+          bundle exec rspec --format progress --format json --out tmp/rspec_results.json
+
+      - name: Generate macOS Test Summary
+        if: always()
+        run: |
+          ruby -rjson -e '
+            results_file = "tmp/rspec_results.json"
+            if File.exist?(results_file)
+              data = JSON.parse(File.read(results_file))
+              summary = data["summary"] || {}
+              total = summary["example_count"] || 0
+              failures = summary["failure_count"] || 0
+              pending = summary["pending_count"] || 0
+              passed = total - failures - pending
+              duration = summary["duration"] ? "#{summary["duration"].round(2)}s" : "N/A"
+              badge = failures > 0 ? "❌ **FAILED**" : "✅ **PASSED**"
+              File.open(ENV.fetch("GITHUB_STEP_SUMMARY"), "a") do |f|
+                f.puts "## 🍎 macOS (Apple Silicon / arm64) 互換性テスト: #{badge}"
+                f.puts ""
+                f.puts "- Ruby: `#{RUBY_VERSION}` | Examples: #{total} (Passed: #{passed}, Failed: #{failures}, Pending: #{pending}) | Duration: #{duration}"
+              end
+            end
+          '
