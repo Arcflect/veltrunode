@@ -5,6 +5,8 @@
 ## エラーコードの例 (Examples)
 
 - **VLT-DSL-001**: 不明な DSL メソッド (unknown DSL method)
+- **VLT-DSL-SNAPSTART-RUNTIME**: SnapStart 非対応ランタイムまたはコンテナイメージ指定の警告 (SnapStart enabled on unsupported runtime or container image function)
+- **VLT-DSL-SNAPSTART-INCOMPATIBLE**: SnapStart と非互換な機能（EFS マウント / 512 MB 超のエフェメラルストレージ）併用の警告 (SnapStart combined with incompatible Lambda feature)
 - **VLT-REF-001**: 未解決のシンボリック参照 (unresolved symbolic reference)
 - **VLT-GRAPH-001**: 循環依存関係の検出 (dependency cycle)
 - **VLT-BUILD-001**: ネイティブビルドの失敗 (native build failed)

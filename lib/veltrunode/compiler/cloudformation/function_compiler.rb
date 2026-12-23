@@ -128,6 +128,10 @@ module Veltrunode
             props['TracingConfig'] = { 'Mode' => function.tracing_mode }
           end
 
+          if function.respond_to?(:snap_start_apply_on) && function.snap_start_apply_on
+            props['SnapStart'] = { 'ApplyOn' => function.snap_start_apply_on }
+          end
+
           deep_sort_keys(props)
         end
 

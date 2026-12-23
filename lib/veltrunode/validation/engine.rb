@@ -554,6 +554,7 @@ module Veltrunode
           end
 
           next if fn.respond_to?(:custom_runtime?) && fn.custom_runtime?
+          next if fn.respond_to?(:runtime) && fn.runtime.to_s.start_with?('java', 'dotnet')
 
           if fn.respond_to?(:node_bundle?) && fn.node_bundle?
             entry_rel = fn.respond_to?(:entry) ? fn.entry.to_s.strip : ''
