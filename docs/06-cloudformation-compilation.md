@@ -586,3 +586,56 @@ end
 - **自動デプロイ順と逆順破棄**:
   - `veltrunode deploy`: `StackGraph#deploy_order` のトポロジカルソート順（例: `network` → `app`）に各スタックを順次デプロイします。途中で失敗した場合は依存する後続スタックのデプロイを中断します。
   - `veltrunode destroy`: `StackGraph#destroy_order` の逆順（例: `app` → `network`）に各スタックを破棄します。依存元スタックの破棄に失敗した場合は、Export 参照を保護するため基盤スタックの破棄を中断します。
+
+## Lambda SnapStart サポートとバージョン自動発行の強制 (AWS Lambda SnapStart)
+
+SnapStart 対応ランタイム（Java 11/17/21/25、Python 3.12/3.13/3.14、.NET 8）の Lambda 関数に対して初期化スナップショットを有効化し、コールドスタート時間と実行課金を削減できます。
+
+```ruby
+Veltrunode.application "low-latency-api" do
+  aws region: "ap-northeast-1", artifact_bucket: "low-latency-artifacts"
+  stage :prod
+
+  defaults do
+    snap_start true
+  end
+
+  # キーワード引数またはブロック内で snap_start: true を指定可能
+  function :order_api, runtime: "python3.12", snap_start: true do
+    handler "order_api.handler"
+    lambda_alias :live
+  end
+
+  function :java_worker do
+    runtime java: "21"
+    handler "com.example.Worker::handleRequest"
+    snap_start true
+  end
+
+  # defaults で有効化している場合、個別関数で snap_start false により無効化可能
+  function :legacy_ruby do
+    runtime "ruby3.3"
+    handler "legacy.handler"
+    snap_start false
+  end
+end
+```
+
+### 自動生成される CloudFormation プロパティおよびリソース
+
+- **`AWS::Lambda::Function` の `SnapStart` プロパティ**:
+  - `snap_start: true`（または `snap_start apply_on: 'PublishedVersions'`）を設定すると、`Properties.SnapStart` に `{ 'ApplyOn' => 'PublishedVersions' }` が出力されます。
+  - 明示的に無効化（`snap_start :none` / `snap_start apply_on: 'None'`）した場合は `{ 'ApplyOn' => 'None' }` が出力されます。未設定または `snap_start: false` の場合は `SnapStart` プロパティは出力されません。
+- **バージョン自動発行（`Publish: true`）の強制**:
+  - AWS Lambda SnapStart は発行済みバージョンに対してのみ機能するため、`snap_start: true` が指定された関数では `versioning` や `lambda_alias` の有無にかかわらず（`versioning: false` が併記されていても）バージョン自動発行が強制され、`AWS::Lambda::Version` リソース（`DeletionPolicy: 'Retain'`、およびビルド時の `CodeSha256`）が自動生成されます。
+  - 発行済みバージョン ARN およびバージョン番号は、スタック `Outputs` に `#{FunctionLogicalId}VersionArn`（`{ 'Ref' => VersionLogicalId }`）および `#{FunctionLogicalId}Version`（`{ 'Fn::GetAtt' => [VersionLogicalId, 'Version'] }`）として自動エクスポートされます。
+  - `lambda_alias` や CodeDeploy の `deployment_preference` を併用した場合、同一の `AWS::Lambda::Version` リソースへ自動的に紐付けられます。
+- **マニフェスト出力**:
+  - `build/manifest.json` の対象関数エントリへ `snap_start: { "apply_on": "PublishedVersions", "publish": true }` が記録されます。
+
+### バリデーション警告 (Validation Diagnostics)
+
+- **非対応ランタイムの警告 (`VLT-DSL-SNAPSTART-RUNTIME`)**:
+  - `ruby3.3`、`nodejs20.x`、`python3.11`、`provided.al2023` などの非対応ランタイム、またはコンテナイメージ関数（`PackageType: Image`）で `snap_start: true` が指定された場合、`veltrunode validate` 実行時に重要度 `:warning` の診断メッセージおよび対応ランタイム一覧（`java11`, `java17`, `java21`, `java25`, `python3.12`, `python3.13`, `python3.14`, `dotnet8`）が出力されます。
+- **非互換機能の警告 (`VLT-DSL-SNAPSTART-INCOMPATIBLE`)**:
+  - AWS Lambda SnapStart で非サポートの EFS マウントまたは 512 MB を超える `ephemeral_storage` が `snap_start: true` と併用されている場合も、重要度 `:warning` で事前に通知されます。

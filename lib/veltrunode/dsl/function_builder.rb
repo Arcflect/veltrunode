@@ -343,8 +343,8 @@ module Veltrunode
                      tracing_default: nil, insights_default: nil, async_invoke_default: nil, alarms_default: nil,
                      event_sources_default: nil, function_url_default: nil, mounts_default: nil, image_default: nil,
                      custom_runtime_default: nil, node_bundle_default: nil, deployment_preference_default: nil,
-                     aliases_default: nil, versioning_default: nil, infer_permissions_default: nil,
-                     environment_default: nil)
+                     aliases_default: nil, versioning_default: nil, snap_start_default: nil,
+                     infer_permissions_default: nil, environment_default: nil)
         super()
         @logical_name = logical_name.to_s
         @handler = nil
@@ -379,6 +379,7 @@ module Veltrunode
         @deployment_preference = nil
         @aliases = []
         @versioning = versioning_default
+        @snap_start = snap_start_default
         image(image_default) unless image_default.nil?
         custom_runtime(custom_runtime_default) unless custom_runtime_default.nil?
         bundle(node_bundle_default) unless node_bundle_default.nil?
@@ -416,8 +417,8 @@ module Veltrunode
         @handler = h.to_s
       end
 
-      def runtime(r = nil, ruby: nil, python: nil, nodejs: nil, node: nil, provided: nil, rust: nil, go: nil,
-                  architecture: nil)
+      def runtime(r = nil, ruby: nil, python: nil, nodejs: nil, node: nil, java: nil, dotnet: nil,
+                  provided: nil, rust: nil, go: nil, architecture: nil)
         if r
           str = r.to_s
           @runtime = str.start_with?('node') ? "nodejs#{str.sub(/^node(js)?/, '')}" : str
@@ -430,6 +431,12 @@ module Veltrunode
         elsif go
           @runtime = 'provided.al2023'
           self.go(go.is_a?(Hash) ? go : {}) if @custom_runtime.nil?
+        elsif java
+          java_str = java.to_s
+          @runtime = "java#{java_str.sub(/^java/, '')}"
+        elsif dotnet
+          dn_str = dotnet.to_s
+          @runtime = "dotnet#{dn_str.sub(/^dotnet/, '')}"
         elsif python
           py_str = python.to_s
           @runtime = "python#{py_str.sub(/^python/, '')}"
@@ -1020,6 +1027,22 @@ module Veltrunode
                       end
       end
 
+      def snap_start(val = true, **kwargs) # rubocop:disable Style/OptionalBooleanParameter
+        @snap_start = if val == false && kwargs.empty?
+                        false
+                      elsif val.is_a?(Hash)
+                        val.merge(kwargs)
+                      elsif !kwargs.empty?
+                        if val.is_a?(Symbol) || val.is_a?(String)
+                          kwargs.merge(apply_on: val)
+                        else
+                          kwargs.merge(enabled: val ? true : false)
+                        end
+                      else
+                        val
+                      end
+      end
+
       def lambda_alias(name_or_opts = nil, **kwargs, &)
         if name_or_opts == false
           @aliases.clear
@@ -1092,7 +1115,8 @@ module Veltrunode
           bundle: @node_bundle,
           deployment_preference: @deployment_preference,
           aliases: @aliases,
-          versioning: @versioning
+          versioning: @versioning,
+          snap_start: @snap_start
         )
       end
 

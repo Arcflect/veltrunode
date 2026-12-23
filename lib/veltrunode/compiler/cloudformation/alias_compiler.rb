@@ -71,7 +71,8 @@ module Veltrunode
 
         def target_function?
           (@function.respond_to?(:versioning?) && @function.versioning?) ||
-            (@function.respond_to?(:aliases?) && @function.aliases?)
+            (@function.respond_to?(:aliases?) && @function.aliases?) ||
+            (@function.respond_to?(:snap_start_enabled?) && @function.snap_start_enabled?)
         end
 
         def extract_function_name
@@ -156,7 +157,13 @@ module Veltrunode
           alias_desc = extract_aliases.filter_map(&:version_description).first
           return alias_desc if alias_desc
 
-          return "Version published for #{fn_name} (code hash: #{code_hash[0, 12]})" if code_hash
+          snap_enabled = @function.respond_to?(:snap_start_enabled?) && @function.snap_start_enabled?
+          if code_hash
+            prefix = snap_enabled ? 'SnapStart version published' : 'Version published'
+            return "#{prefix} for #{fn_name} (code hash: #{code_hash[0, 12]})"
+          end
+
+          return "SnapStart version published for #{fn_name}" if snap_enabled
 
           nil
         end

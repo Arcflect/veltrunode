@@ -284,6 +284,9 @@ module Veltrunode
             fn_info['async_invoke'] = async_cfg.respond_to?(:to_h) ? async_cfg.to_h : async_cfg
           end
 
+          snap_cfg = extract_val(fn, :snap_start)
+          fn_info['snap_start'] = snap_cfg if present?(snap_cfg)
+
           memo[fn_name] = fn_info
         end
       end

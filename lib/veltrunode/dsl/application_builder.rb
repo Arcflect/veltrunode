@@ -77,11 +77,13 @@ module Veltrunode
         @stage = st.to_s
       end
 
-      def runtime(arg = nil, ruby: nil, python: nil, nodejs: nil, node: nil, provided: nil, rust: nil, go: nil,
-                  architecture: nil)
+      def runtime(arg = nil, ruby: nil, python: nil, nodejs: nil, node: nil, java: nil, dotnet: nil,
+                  provided: nil, rust: nil, go: nil, architecture: nil)
         apply_positional_runtime(arg.to_s) if arg
         @runtime_defaults[:ruby] = normalize_version(ruby, 'ruby') if ruby
         @runtime_defaults[:python] = normalize_version(python, 'python') if python
+        @runtime_defaults[:java] = normalize_version(java, 'java') if java
+        @runtime_defaults[:dotnet] = normalize_version(dotnet, 'dotnet') if dotnet
         node_val = nodejs || node
         @runtime_defaults[:nodejs] = normalize_version(node_val, 'node') if node_val
         if provided
@@ -117,6 +119,9 @@ module Veltrunode
         end
         unless defaults_builder.infer_permissions_config.nil?
           @runtime_defaults[:infer_permissions] = defaults_builder.infer_permissions_config
+        end
+        unless defaults_builder.snap_start_config.nil?
+          @runtime_defaults[:snap_start] = defaults_builder.snap_start_config
         end
         unless defaults_builder.environment_config.empty?
           @runtime_defaults[:environment] = (@runtime_defaults[:environment] || {}).merge(
@@ -211,7 +216,7 @@ module Veltrunode
                    custom_runtime: nil, cargo: nil, rust: nil, go: nil, binary: nil, bootstrap: nil,
                    entry: nil, bundle: nil, esbuild: nil, bun: nil, sourcemap: nil, source_map: nil,
                    minify: nil, external: nil, deployment_preference: nil,
-                   aliases: nil, alias_name: nil, auto_publish_alias: nil, versioning: nil,
+                   aliases: nil, alias_name: nil, auto_publish_alias: nil, versioning: nil, snap_start: nil,
                    infer_permissions: nil, least_privilege: nil, env: nil, environment: nil, **, &)
         alarms_cfg = alarms.nil? ? @runtime_defaults[:alarms] : alarms
         fn_url_cfg = function_url.nil? ? @runtime_defaults[:function_url] : function_url
@@ -222,6 +227,7 @@ module Veltrunode
                           end
         aliases_cfg = combine_aliases_defaults(aliases, alias_name, auto_publish_alias)
         versioning_cfg = versioning.nil? ? @runtime_defaults[:versioning] : versioning
+        snap_start_cfg = snap_start.nil? ? @runtime_defaults[:snap_start] : snap_start
         infer_arg = infer_permissions.nil? ? least_privilege : infer_permissions
         infer_perm_cfg = infer_arg.nil? ? @runtime_defaults[:infer_permissions] : infer_arg
         env_cfg = {}
@@ -277,6 +283,7 @@ module Veltrunode
           deployment_preference_default: deploy_pref_cfg,
           aliases_default: aliases_cfg,
           versioning_default: versioning_cfg,
+          snap_start_default: snap_start_cfg,
           infer_permissions_default: infer_perm_cfg,
           environment_default: env_cfg.empty? ? nil : env_cfg
         )
@@ -649,6 +656,10 @@ module Veltrunode
       def apply_positional_runtime(str)
         if str.start_with?('provided') || %w[al2023 al2 custom rust go].include?(str.downcase)
           @runtime_defaults[:provided] = str.start_with?('provided.') ? str : 'provided.al2023'
+        elsif str.start_with?('java')
+          @runtime_defaults[:java] = normalize_version(str.sub('java', ''), 'java')
+        elsif str.start_with?('dotnet')
+          @runtime_defaults[:dotnet] = normalize_version(str.sub('dotnet', ''), 'dotnet')
         elsif str.start_with?('python')
           @runtime_defaults[:python] = normalize_version(str.sub('python', ''), 'python')
         elsif str.start_with?('nodejs') || str.start_with?('node')
@@ -670,6 +681,10 @@ module Veltrunode
       def resolve_default_runtime
         if @runtime_defaults[:provided]
           @runtime_defaults[:provided]
+        elsif @runtime_defaults[:java]
+          "java#{@runtime_defaults[:java]}"
+        elsif @runtime_defaults[:dotnet]
+          "dotnet#{@runtime_defaults[:dotnet]}"
         elsif @runtime_defaults[:python]
           "python#{@runtime_defaults[:python]}"
         elsif @runtime_defaults[:nodejs]
@@ -795,7 +810,7 @@ module Veltrunode
     class DefaultsBuilder < BaseBuilder
       attr_reader :logs_config, :tags_config, :tracing_config, :insights_config, :async_invoke_config, :alarms_config,
                   :event_sources_config, :function_url_config, :architecture_config, :deployment_preference_config,
-                  :infer_permissions_config, :environment_config
+                  :infer_permissions_config, :snap_start_config, :environment_config
 
       def initialize
         super
@@ -810,6 +825,7 @@ module Veltrunode
         @architecture_config = nil
         @deployment_preference_config = nil
         @infer_permissions_config = nil
+        @snap_start_config = nil
         @environment_config = {}
       end
 
@@ -1029,6 +1045,22 @@ module Veltrunode
                                     end
       end
       alias least_privilege infer_permissions
+
+      def snap_start(val = true, **kwargs) # rubocop:disable Style/OptionalBooleanParameter
+        @snap_start_config = if val == false && kwargs.empty?
+                               false
+                             elsif val.is_a?(Hash)
+                               val.merge(kwargs)
+                             elsif !kwargs.empty?
+                               if val.is_a?(Symbol) || val.is_a?(String)
+                                 kwargs.merge(apply_on: val)
+                               else
+                                 kwargs.merge(enabled: val ? true : false)
+                               end
+                             else
+                               val
+                             end
+      end
 
       def environment(hash = nil, **kwargs)
         @environment_config.merge!(hash) if hash.is_a?(Hash)

@@ -564,7 +564,9 @@ module Veltrunode
             end
 
             # Lambda Version and Alias with RoutingConfig (AWS::Lambda::Version, AWS::Lambda::Alias)
-            if (fn.respond_to?(:versioning?) && fn.versioning?) || (fn.respond_to?(:aliases?) && fn.aliases?)
+            if (fn.respond_to?(:versioning?) && fn.versioning?) ||
+               (fn.respond_to?(:aliases?) && fn.aliases?) ||
+               (fn.respond_to?(:snap_start_enabled?) && fn.snap_start_enabled?)
               alias_res = AliasCompiler.compile(fn, context: context)
               resources.merge!(alias_res)
             end
@@ -578,7 +580,11 @@ module Veltrunode
 
           # 5.1. Compile CodeDeploy Canary / Linear Deployment Resources
           codedeploy_res = CodeDeployCompiler.compile(fn_nodes, context: context)
-          resources.merge!(codedeploy_res)
+          codedeploy_res.each do |res_id, res_def|
+            next if resources.key?(res_id) && res_def['Type'] == 'AWS::Lambda::Version'
+
+            resources[res_id] = res_def
+          end
 
           # 6. Compile Schedules (Role, Schedule) and top-level EventBridge Rules
           sched_nodes = extract_collection(:schedules)
@@ -659,6 +665,20 @@ module Veltrunode
               'Value' => { 'Ref' => fn_id },
               'Export' => { 'Name' => { 'Fn::Sub' => "${AWS::StackName}-#{fn_id}Name" } }
             }
+
+            if fn.respond_to?(:snap_start_enabled?) && fn.snap_start_enabled?
+              ver_id = AliasCompiler.new(fn, context: context).resolved_version_logical_id
+              outputs["#{fn_id}VersionArn"] = {
+                'Description' => "Published SnapStart version ARN of #{fn_name} Lambda function",
+                'Value' => { 'Ref' => ver_id },
+                'Export' => { 'Name' => { 'Fn::Sub' => "${AWS::StackName}-#{fn_id}VersionArn" } }
+              }
+              outputs["#{fn_id}Version"] = {
+                'Description' => "Published SnapStart version number of #{fn_name} Lambda function",
+                'Value' => { 'Fn::GetAtt' => [ver_id, 'Version'] },
+                'Export' => { 'Name' => { 'Fn::Sub' => "${AWS::StackName}-#{fn_id}Version" } }
+              }
+            end
 
             if fn.respond_to?(:aliases?) && fn.aliases?
               Array(fn.aliases).each do |alias_obj|

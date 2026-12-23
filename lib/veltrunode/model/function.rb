@@ -11,10 +11,23 @@ require_relative 'function_alias'
 module Veltrunode
   module Model
     class Function
+      SNAP_START_APPLY_ON_VALUES = %w[PublishedVersions None].freeze
+      SNAP_START_SUPPORTED_RUNTIMES = %w[
+        java11
+        java17
+        java21
+        java25
+        python3.12
+        python3.13
+        python3.14
+        dotnet8
+      ].freeze
+
       attr_reader :handler, :runtime, :logical_name, :architecture, :memory, :timeout, :ephemeral_storage,
                   :environment, :vpc_reference, :layers, :mounts, :iam_capabilities, :infer_permissions, :concurrency,
                   :logging, :alarms, :subscription_filters, :tracing, :insights, :async_invoke, :event_sources,
-                  :function_url, :image, :custom_runtime, :node_bundle, :deployment_preference, :aliases, :versioning
+                  :function_url, :image, :custom_runtime, :node_bundle, :deployment_preference, :aliases, :versioning,
+                  :snap_start
 
       alias efs_mounts mounts
       alias container_image image
@@ -71,7 +84,8 @@ module Veltrunode
         aliases: [],
         alias_name: nil,
         auto_publish_alias: nil,
-        versioning: nil
+        versioning: nil,
+        snap_start: nil
       )
         name_val = positional_logical_name || logical_name
         validate_logical_name!(name_val)
@@ -134,6 +148,7 @@ module Veltrunode
         @deployment_preference = normalize_deployment_preference(deployment_preference)
         @aliases = normalize_aliases(aliases, alias_name: alias_name, auto_publish_alias: auto_publish_alias)
         @versioning = normalize_versioning(versioning)
+        @snap_start = normalize_snap_start(snap_start)
 
         freeze if @handler || @runtime || @image || @custom_runtime || @node_bundle
       end
@@ -235,7 +250,29 @@ module Veltrunode
         !@aliases.empty?
       end
 
+      def snap_start_apply_on
+        @snap_start&.fetch('apply_on', nil)
+      end
+
+      def snap_start_enabled?
+        snap_start_apply_on == 'PublishedVersions'
+      end
+      alias snap_start? snap_start_enabled?
+
+      def snap_start_publish?
+        snap_start_enabled?
+      end
+      alias publish_version? snap_start_publish?
+
+      def snap_start_supported_runtime?
+        return false if image? || custom_runtime?
+        return false if @runtime.nil? || @runtime.empty?
+
+        SNAP_START_SUPPORTED_RUNTIMES.include?(@runtime.to_s.downcase)
+      end
+
       def versioning?
+        return true if snap_start_enabled?
         return false if @versioning == false
         return true if @versioning == true || @versioning.is_a?(Hash)
 
@@ -260,7 +297,7 @@ module Veltrunode
       end
 
       def auto_publish_version?
-        versioning? || aliases? || deployment_preference?
+        versioning? || aliases? || deployment_preference? || snap_start_enabled?
       end
 
       def image?
@@ -423,6 +460,7 @@ module Veltrunode
         validate_alarms(diagnostics)
         validate_subscription_filters(diagnostics)
         validate_tracing(diagnostics)
+        validate_snap_start(diagnostics)
         validate_broker_event_sources(context, diagnostics)
 
         diagnostics.freeze
@@ -430,9 +468,10 @@ module Veltrunode
 
       def validate_invariants!(context = {})
         diagnostics = validate_invariants(context)
-        return if diagnostics.empty?
+        errors = diagnostics.select { |d| d.severity == :error }
+        return if errors.empty?
 
-        first_diag = diagnostics.first
+        first_diag = errors.first
         raise ValidationError.new(first_diag.summary, diagnostics:)
       end
 
@@ -1303,6 +1342,115 @@ module Veltrunode
         return freeze_hash(val) if val.is_a?(Hash)
 
         raise ValidationError, "Invalid versioning configuration: #{val.class}"
+      end
+
+      def normalize_snap_start(val)
+        return nil if val.nil? || val == false
+
+        case val
+        when true
+          { 'apply_on' => 'PublishedVersions', 'publish' => true }.freeze
+        when Symbol, String
+          apply_on = normalize_snap_start_apply_on(val)
+          { 'apply_on' => apply_on, 'publish' => apply_on == 'PublishedVersions' }.freeze
+        when Hash
+          normalize_snap_start_hash(val)
+        else
+          raise ValidationError, "Invalid snap_start configuration: #{val.class}"
+        end
+      end
+
+      def normalize_snap_start_hash(val)
+        enabled_key = if val.key?(:enabled)
+                        :enabled
+                      elsif val.key?('enabled')
+                        'enabled'
+                      end
+        raw_apply_on = val[:apply_on] || val['apply_on'] || val[:ApplyOn] || val['ApplyOn']
+        return nil if !enabled_key.nil? && val[enabled_key] == false && raw_apply_on.nil?
+
+        apply_on = raw_apply_on.nil? ? 'PublishedVersions' : normalize_snap_start_apply_on(raw_apply_on)
+        # SnapStart requires published versions; Publish: true is strictly enforced when ApplyOn is PublishedVersions.
+        { 'apply_on' => apply_on, 'publish' => apply_on == 'PublishedVersions' }.freeze
+      end
+
+      def normalize_snap_start_apply_on(raw)
+        case raw.to_s.strip.downcase
+        when 'publishedversions', 'published_versions', 'enabled', 'true'
+          'PublishedVersions'
+        when 'none', 'disabled', 'false'
+          'None'
+        else
+          raise ValidationError,
+                "Invalid snap_start apply_on '#{raw}'. Valid values are 'PublishedVersions' or 'None'."
+        end
+      end
+
+      def validate_snap_start(diagnostics)
+        return unless snap_start_enabled?
+
+        validate_snap_start_runtime(diagnostics)
+        validate_snap_start_incompatible_features(diagnostics)
+      end
+
+      def validate_snap_start_runtime(diagnostics)
+        return if snap_start_supported_runtime?
+
+        summary = if image?
+                    "Function '#{logical_name}' enables SnapStart, but container image functions " \
+                      '(PackageType: Image) do not support AWS Lambda SnapStart.'
+                  else
+                    "Function '#{logical_name}' enables SnapStart with unsupported runtime " \
+                      "'#{runtime || 'unspecified'}'."
+                  end
+
+        diagnostics << Diagnostics::Diagnostic.new(
+          code: 'VLT-DSL-SNAPSTART-RUNTIME',
+          severity: :warning,
+          summary: summary,
+          suggested_action: "Use a SnapStart-supported runtime (#{SNAP_START_SUPPORTED_RUNTIMES.join(', ')}) " \
+                            "or disable snap_start for function '#{logical_name}'.",
+          evidence: {
+            'function' => logical_name,
+            'runtime' => image? ? 'container_image' : (runtime || 'unspecified').to_s,
+            'package_type' => package_type,
+            'apply_on' => snap_start_apply_on,
+            'supported_runtimes' => SNAP_START_SUPPORTED_RUNTIMES
+          }
+        )
+      end
+
+      def validate_snap_start_incompatible_features(diagnostics)
+        unless mounts.empty?
+          diagnostics << Diagnostics::Diagnostic.new(
+            code: 'VLT-DSL-SNAPSTART-INCOMPATIBLE',
+            severity: :warning,
+            summary: "Function '#{logical_name}' enables SnapStart together with EFS mounts, " \
+                     'which is not supported by AWS Lambda SnapStart.',
+            suggested_action: "Remove EFS mounts from function '#{logical_name}' or disable snap_start.",
+            evidence: {
+              'function' => logical_name,
+              'incompatible_feature' => 'efs_mounts',
+              'mount_count' => mounts.size
+            }
+          )
+        end
+
+        return unless ephemeral_storage.to_i > 512
+
+        diagnostics << Diagnostics::Diagnostic.new(
+          code: 'VLT-DSL-SNAPSTART-INCOMPATIBLE',
+          severity: :warning,
+          summary: "Function '#{logical_name}' enables SnapStart with ephemeral_storage " \
+                   "(#{ephemeral_storage} MB) exceeding 512 MB, which is not supported by AWS Lambda SnapStart.",
+          suggested_action: "Set ephemeral_storage to 512 MB or disable snap_start for function '#{logical_name}'.",
+          evidence: {
+            'function' => logical_name,
+            'incompatible_feature' => 'ephemeral_storage',
+            'ephemeral_storage' => ephemeral_storage.to_i,
+            'max_supported_mb' => 512
+          }
+        )
       end
 
       def normalize_infer_permissions(val)
