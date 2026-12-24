@@ -85,6 +85,37 @@ veltrunode local efs stop
 
 ユニットテスト（`spec/veltrunode/local/efs_nfs_server_spec.rb`）では、所有者一致 (`0755`)・同一グループ非所有者（`0755` での書き込み拒否 vs `0775` での許可）・`secondary_gids` (`0770`)・他ユーザー遮断 (`0700`)・root 特権といった POSIX 権限マトリクスおよび `invoke local` 時の自動マウントバインドを網羅的に検証します。
 
+## マルチ AZ EFS 障害シミュレーション・フェイルオーバー耐性テスト (Multi-AZ EFS Failover Resilience Testing)
+
+単一 AZ 障害発生時に別 AZ の EFS マウントターゲット経由で Lambda 処理が継続できることを継続的に保証するため、決定論的な障害注入シミュレーションテストと実 AWS マルチ AZ 統合テストの 2 層で検証を行います。
+
+### 1. ユニット・障害注入シミュレーションテスト (`spec/veltrunode/aws/efs_multi_az_failover_spec.rb`)
+
+AWS 認証情報なしでローカルおよび CI で高速実行できるテストスイートであり、以下を網羅検証します。
+
+| 検証カテゴリ | 主な検証シナリオ |
+| :--- | :--- |
+| **複数 AZ マウントターゲット展開検証** | 2 AZ / 3 AZ `managed_file_system` での `AWS::EFS::MountTarget` 展開、Lambda `VpcConfig.SubnetIds` / `DependsOn`（AccessPoint＋全 AZ マウントターゲット）自動配線、同一 AZ 重複サブネット時の `VLT-EFS-SINGLE-AZ` 警告検知 |
+| **AWS トポロジ健全性診断** | `EfsFailoverSimulator.verify_aws_topology` および `EfsInspector` による 3 AZ 正常、1 AZ 劣化（`VLT-EFS-AZ-DEGRADED`）、全 AZ 停止（`VLT-EFS-AZ-OUTAGE`）、単一 AZ 構成（`VLT-EFS-SINGLE-AZ`）の正確な判定 |
+| **AZ 障害時の接続リトライ・フェイルオーバー** | `Errno::ESTALE` / `ETIMEDOUT` / `EIO` / `EHOSTUNREACH` / `ECONNRESET` / `EFSMountConnectivityException` / `EFSMountTimeoutException` 発生時に、障害 AZ を自動回避し健全 AZ へフェイルオーバーして同一リージョナル EFS 上のデータ整合性を維持できること |
+| **連鎖 AZ 障害・指数バックオフ・タイムアウト保護** | 3 AZ 中 2 AZ 連鎖障害での第 3 AZ 到達、`:none` / `:equal` / `:full` ジッターと `max_delay` 上限計算、`max_elapsed_time` による Lambda タイムアウト超過前中断 |
+| **非リトライエラー即時失敗・枯渇処理** | `Errno::EACCES` / `EPERM` / `ENOENT` 等でリトライ 0 回即時失敗すること、全 AZ 障害時にリトライ枯渇と `VLT-EFS-AZ-OUTAGE` および DR 推奨策を出力すること |
+
+```bash
+# マルチ AZ 展開・障害シミュレーションテストの実行
+bundle exec rspec spec/veltrunode/aws/efs_multi_az_failover_spec.rb
+```
+
+### 2. 実 AWS マルチ AZ 統合テスト (`spec/integration/efs_multi_az_failover_spec.rb`)
+
+2 つ以上の異なる AZ に跨がるサブネット（`VELTRUNODE_TEST_SUBNET_IDS="subnet-1a,subnet-1c"`）を用いて実環境デプロイ・トポロジ確認・リトライ＋アトミック書き込み実装済み Lambda ハンドラ（`spec/fixtures/integration/with_multi_az_efs/`）の実呼び出しを検証します。
+
+```bash
+# マルチ AZ EFS 統合テストの実行（2 サブネット以上が必要）
+VELTRUNODE_TEST_SUBNET_IDS="subnet-11112222,subnet-33334444" \
+  bundle exec rspec spec/integration/efs_multi_az_failover_spec.rb --tag integration
+```
+
 ## 統合テスト (Integration Tests)
 
 分離された専用の AWS テストアカウントを用いて、ビルド、CloudFormation スタックのデプロイ・削除、Lambda 関数実行、EventBridge スケジュール連携、EFS マウント・ファイル読み書きなどのエンドツーエンド（E2E）動作を検証します。
