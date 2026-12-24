@@ -396,6 +396,59 @@ veltrunode invoke local processor --no-local-efs
 
 ネットワークACL、DNSの挙動、一時的なサービス障害、アプリケーションレベルでのファイルロック、およびPOSIXの詳細な挙動については、関数の実行前に100%確実に検証することはできません。接続診断は、安易に成功を保証するのではなく、検証されたエビデンス（証拠）と確信度をレポートとして出力します。
 
+## マルチ AZ 構成・AZ 障害フェイルオーバー耐性とリカバリベストプラクティス
+
+単一のアベイラビリティゾーン（AZ）で障害が発生した場合でも Lambda + EFS ワークロードの処理を継続するため、マルチ AZ マウントターゲット構成の検証および AZ 障害時の接続再試行（リトライ）戦略を標準化しています（`Veltrunode::AWS::EfsFailoverSimulator`）。
+
+### 1. マルチ AZ マウントターゲット配置の必須要件
+
+- **リージョナル EFS ストレージクラスの利用**: 単一 AZ 障害に耐える本番ワークロードでは One Zone ではなく Standard（Regional）ファイルシステムを使用し、**最低 2 AZ（推奨 3 AZ）** のプライベートサブネットに `AWS::EFS::MountTarget` を展開します。
+- **Lambda サブネットとの完全一致**: Lambda 関数の `VpcConfig.SubnetIds` と EFS マウントターゲット配置サブネットの AZ 集合を一致させます。`managed_file_system` を用いると、すべての指定サブネットに対する `AWS::EFS::MountTarget` の展開と Lambda `VpcConfig.SubnetIds` / `DependsOn`（AccessPoint＋全 AZ マウントターゲット）が自動で配線されます。
+- **単一 AZ 構成の自動検知**: `veltrunode efs verify`（`EfsInspector`）および `EfsFailoverSimulator.verify_template_multi_az` / `verify_aws_topology` は、複数サブネットが同一 AZ に偏っている場合や 1 AZ のみに配置されている場合に警告 **`VLT-EFS-SINGLE-AZ`** を出力します。
+
+```ruby
+# 推奨 3 AZ マルチ AZ 構成の例
+managed_file_system :shared_storage do
+  vpc_id ref(:vpc_id)
+  subnet_ids [ref(:private_subnet_a), ref(:private_subnet_c), ref(:private_subnet_d)]
+  local_path "/mnt/shared"
+  posix_user uid: 1000, gid: 1000
+  throughput_mode :elastic
+  encrypted true
+  backup schedule: "cron(0 12 * * ? *)", retention_days: 30
+  alarms burst_credit_balance: "2GB", percent_io_limit: 85, topic: ref(:ops_topic)
+end
+```
+
+### 2. AZ 障害発生時の接続再試行（リトライ）設計
+
+単一 AZ で障害が発生すると、障害 AZ 上で動作していた既存実行環境では NFS / EFS マウント通信エラーが発生しますが、再試行によって別 AZ の健全なサブネット・マウントターゲットへルーティングされることで、同一リージョナル EFS 上のデータをそのまま読み書き継続できます。
+
+| エラー分類 | 対象エラー例 | 推奨アクション |
+| :--- | :--- | :--- |
+| **リトライ対象（一時的 AZ / NFS 障害）** | `Errno::ESTALE`, `Errno::ETIMEDOUT`, `Errno::EIO`, `Errno::EHOSTUNREACH`, `Errno::ENETUNREACH`, `Errno::ECONNRESET`, `Errno::ENOTCONN`, `Timeout::Error`, `EFSMountConnectivityException`, `EFSMountTimeoutException`, `EFSMountFailureException`, `EFSIOException` | **指数バックオフ＋ジッター（Full / Equal Jitter）** で健全 AZ へフェイルオーバー再試行 |
+| **非リトライ対象（恒久エラー）** | `Errno::EACCES`, `Errno::EPERM`, `Errno::ENOENT`, `Errno::ENOSPC`, `Errno::EROFS`, `ArgumentError` | **1 回目で即時失敗（リトライ 0 回）**。POSIX UID/GID・AccessPoint・IAM ポリシーを修正 |
+
+#### リトライ設計の主要ポイント
+
+1. **指数バックオフ＋ジッター**: `base_delay: 0.2s`, `backoff_multiplier: 2.0`, `max_delay: 3.0s〜5.0s`, `jitter: :full`（サンダリングハード防止）。
+2. **Lambda タイムアウト予算の保護 (`max_elapsed_time`)**: 累積待機時間＋処理時間が Lambda タイムアウトに到達する前にリトライを打ち切り、呼び出し元（SQS / Step Functions / API Gateway）へ制御を返します。
+3. **べき等なファイル書き込み（Atomic Write）**: リトライや別 AZ への再ルーティング時に中途半端なファイル破損を防ぐため、同一 EFS ディレクトリ内の一時ファイルへ書き込み後 `File.rename(tmp_path, target_path)` でアトミック置換します。
+4. **非同期呼び出しの DLQ / OnFailure 設定**: 最大リトライ超過時にイベントをロストしないよう、`async_invoke` で `on_failure`（SQS DLQ）を併用します。
+
+### 3. AZ 障害発生時の段階的リカバリベストプラクティス（ランブック）
+
+1. **検知・切り分け**:
+   - `veltrunode efs verify` または `EfsFailoverSimulator.verify_aws_topology` を実行し、障害 AZ（`VLT-EFS-AZ-DEGRADED`）と残存健全 AZ 一覧を確認します。
+   - CloudWatch アラーム（`PercentIOLimit` / `BurstCreditBalance`）および AWS Health Dashboard で対象 AZ の障害範囲を確認します。
+2. **一時回避（長期化する単一 AZ 障害時）**:
+   - 障害が数分以上継続する場合は、Lambda の `VpcConfig.SubnetIds` から障害 AZ のサブネットを一時的に除外してデプロイし、新規コールドスタートが障害 AZ に配置されるのを抑止します（残存 2 AZ 以上で処理継続）。
+3. **全 AZ 障害またはリージョン障害時 (`VLT-EFS-AZ-OUTAGE`)**:
+   - `replication` 機能で構成したクロスリージョンレプリカ EFS を書き込み可能へ昇格（フェイルオーバー）し、DR リージョンのスタックへトラフィックを切り替えます。
+   - データ破損を伴う場合は `backup`（AWS Backup）のスナップショットから最新整合ポイントへリストアします。
+4. **復旧確認（フェイルバック）**:
+   - 対象 AZ のマウントターゲットが `available` に復帰したことを `veltrunode efs verify` で確認後、除外していたサブネットを `Veltrunodefile` に戻してマルチ AZ 冗長性を回復します。
+
 ## エラー出力例
 
 ```text

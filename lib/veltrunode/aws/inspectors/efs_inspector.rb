@@ -595,6 +595,21 @@ module Veltrunode
             )
           elsif common_azs.size < lambda_azs.size
             missing_azs = lambda_azs - common_azs
+            unavailable_mts = mount_targets.reject { |mt| mt.life_cycle_state == 'available' }
+            evidence = {
+              'lambda_azs' => lambda_azs,
+              'available_mount_target_azs' => common_azs,
+              'missing_azs' => missing_azs
+            }
+            unless unavailable_mts.empty?
+              evidence['unavailable_mount_targets'] = unavailable_mts.map do |mt|
+                {
+                  'mount_target_id' => mt.mount_target_id,
+                  'availability_zone' => mt.availability_zone_name || mt.availability_zone_id,
+                  'life_cycle_state' => mt.life_cycle_state
+                }
+              end
+            end
             diag = Diagnostics::Diagnostic.new(
               code: 'VLT-EFS-MOUNT-TARGET',
               severity: :warning,
@@ -602,8 +617,7 @@ module Veltrunode
                        "#{missing_azs.join(', ')}.",
               suggested_action: 'For high availability, create EFS mount targets in all configured ' \
                                 "Lambda subnets/AZs (#{lambda_azs.join(', ')}).",
-              evidence: { 'lambda_azs' => lambda_azs, 'available_mount_target_azs' => common_azs,
-                          'missing_azs' => missing_azs }
+              evidence: evidence
             )
             diagnostics << diag
             checks << CheckResult.new(
@@ -612,8 +626,31 @@ module Veltrunode
               confidence: CONFIDENCE_HIGH,
               summary: "Mount targets available in partial AZs: #{common_azs.join(', ')} " \
                        "(missing: #{missing_azs.join(', ')}).",
-              evidence: { 'lambda_azs' => lambda_azs, 'available_mount_target_azs' => common_azs,
-                          'missing_azs' => missing_azs },
+              evidence: evidence,
+              diagnostic: diag
+            )
+          elsif common_azs.size < 2
+            diag = Diagnostics::Diagnostic.new(
+              code: 'VLT-EFS-SINGLE-AZ',
+              severity: :warning,
+              summary: 'Lambda and EFS mount target are only configured in a single Availability Zone ' \
+                       "(#{common_azs.first}); a single-AZ outage will interrupt EFS access.",
+              suggested_action: 'For Multi-AZ failover resilience, deploy Lambda subnets and EFS mount targets ' \
+                                'across at least 2 (recommended 3) distinct Availability Zones.',
+              evidence: {
+                'lambda_azs' => lambda_azs,
+                'mount_target_azs' => common_azs,
+                'min_recommended_azs' => 2,
+                'multi_az' => false
+              }
+            )
+            diagnostics << diag
+            checks << CheckResult.new(
+              name: 'mount_target_reachability',
+              status: :warning,
+              confidence: CONFIDENCE_HIGH,
+              summary: "Mount target available only in a single AZ (#{common_azs.first}); lacks Multi-AZ redundancy.",
+              evidence: { 'lambda_azs' => lambda_azs, 'mount_target_azs' => common_azs, 'multi_az' => false },
               diagnostic: diag
             )
           else
@@ -623,7 +660,7 @@ module Veltrunode
               confidence: CONFIDENCE_HIGH,
               summary: 'EFS mount targets are available across all Lambda Availability Zones ' \
                        "(#{common_azs.join(', ')}).",
-              evidence: { 'lambda_azs' => lambda_azs, 'mount_target_azs' => common_azs }
+              evidence: { 'lambda_azs' => lambda_azs, 'mount_target_azs' => common_azs, 'multi_az' => true }
             )
           end
         end
