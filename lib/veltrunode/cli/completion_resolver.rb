@@ -28,7 +28,7 @@ module Veltrunode
       # 静的フォールバック解析用パターン（編集中・ENV未設定時でも候補抽出可能にする）
       STATIC_PATTERNS = {
         functions: /^\s*function\s+#{IDENT_CAPTURE}/,
-        stages: /^\s*(?:stage|stage_policy|policy|policy_pack)\s+#{IDENT_CAPTURE}/,
+        stages: /^\s*(?:stage|stage_policy|policy|policy_pack|blue_stage|green_stage)\s+#{IDENT_CAPTURE}/,
         layers: /^\s*layer\s+#{IDENT_CAPTURE}/,
         mounts: /^\s*(?:#{MOUNT_KEYWORDS})\s+#{IDENT_CAPTURE}/,
         schedules: /^\s*schedule\s+#{IDENT_CAPTURE}/,
