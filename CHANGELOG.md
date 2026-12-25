@@ -6,6 +6,10 @@ All notable changes will be documented here. The project follows Semantic Versio
 
 - _No changes yet._
 
+## v0.1.118 - 2026-12-25
+
+- _No changes yet._
+
 ## v0.1.117 - 2026-12-24
 
 - _No changes yet._
