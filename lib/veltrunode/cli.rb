@@ -141,6 +141,9 @@ module Veltrunode
           execute_local_efs_verify
         elsif match_command?('tune')
           execute_tune
+        elsif match_command?('bench arch') || match_command?('graviton compare') ||
+              match_command?('graviton') || match_command?('compare arch')
+          execute_graviton_compare
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -550,6 +553,7 @@ module Veltrunode
         parse_local_efs_options!
         parse_tune_options!
         parse_efs_cost_options!
+        parse_graviton_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -2899,6 +2903,195 @@ module Veltrunode
         extract_single_option('--archive-days', :efs_archive_days)
       end
 
+      def parse_graviton_options!
+        extract_single_option('--memory', :bench_memory_mb)
+        extract_single_option('--warmup', :bench_warmup)
+        extract_single_option('--monthly-invocations', :monthly_invocations, aliases: ['--monthly'])
+      end
+
+      def execute_graviton_compare
+        @current_command = 'bench arch'
+        fn_name = @argv.first
+        if fn_name.nil? || fn_name.strip.empty?
+          return handle_error(
+            'Function name is required for arch benchmark (e.g. `veltrunode bench arch api`).',
+            EXIT_INVALID_INPUT
+          )
+        end
+
+        application = nil
+        file_path = @options[:file] || 'Veltrunodefile'
+        if File.exist?(file_path)
+          application = load_application!
+          unless application.functions[fn_name] || application.functions[fn_name.to_sym]
+            return handle_error("Function '#{fn_name}' not found in application '#{application.name}'.",
+                                EXIT_INVALID_INPUT)
+          end
+        end
+
+        source_dir = @options[:file] ? File.dirname(File.expand_path(@options[:file])) : Dir.pwd
+        source_dir = Dir.pwd if source_dir.empty? || source_dir == '.'
+
+        payload = load_tune_payload(source_dir)
+        return payload if payload.is_a?(Integer)
+
+        opts = {
+          function_name: fn_name,
+          memory_mb: @options[:bench_memory_mb],
+          monthly_invocations: @options[:monthly_invocations],
+          payload: payload,
+          parallel: !@options[:tune_no_parallel],
+          aws_region: @options[:region],
+          stage: @options[:stage]
+        }
+        opts[:iterations] = @options[:tune_iterations] if @options[:tune_iterations]
+        opts[:warmup_iterations] = @options[:bench_warmup] if @options[:bench_warmup]
+
+        report = Veltrunode::AWS::GravitonComparator.compare(application, **opts)
+        unless report.success?
+          first_err = report.diagnostics.find { |d| d.severity == :error }
+          code = first_err&.code == 'VLT-AWS-AUTH-001' ? EXIT_AWS_AUTH_FAILED : EXIT_INVALID_INPUT
+          msg = first_err ? first_err.summary : "Architecture benchmark failed for function '#{fn_name}'."
+          return handle_error(msg, code, diagnostics: report.diagnostics, data: report.to_h)
+        end
+
+        if @options[:format] == :json
+          output_json_success(report.to_h, report.diagnostics)
+        else
+          output_graviton_compare_text(report)
+        end
+        EXIT_SUCCESS
+      rescue ArgumentError, Veltrunode::Error => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def output_graviton_compare_text(report)
+        x86 = report.x86_64
+        arm = report.arm64
+        $stdout.puts '=' * 94
+        $stdout.puts "  Veltrunode x86_64 vs Graviton (arm64) Cost & Performance Report (#{report.function_name})"
+        $stdout.puts '=' * 94
+        $stdout.puts "AWS Function:  #{report.aws_function_name} (#{report.region}, #{report.runtime})"
+        $stdout.puts "Benchmark:     #{report.memory_mb} MB | #{report.iterations} iterations " \
+                     "(warmup: #{report.warmup_iterations}, parallel: #{report.parallel})"
+        $stdout.puts "Traffic Basis: #{format_comma_int(report.monthly_invocations)} invocations/month " \
+                     "(source: #{report.invocations_source})"
+        $stdout.puts ''
+
+        $stdout.puts '1. Performance, Memory & Cost Comparison Table:'
+        $stdout.puts '  Metric                       |          x86_64 |  arm64 (Graviton) | Delta (arm64 vs x86)'
+        $stdout.puts "  #{'-' * 88}"
+        print_arch_row('Avg Duration (ms)', format('%<v>.2f ms', v: x86.avg_duration_ms),
+                       format('%<v>.2f ms', v: arm.avg_duration_ms), format_speed_change(report.speedup_pct))
+        print_arch_row('p50 / p95 Duration (ms)',
+                       format('%<p50>.1f / %<p95>.1f', p50: x86.p50_duration_ms, p95: x86.p95_duration_ms),
+                       format('%<p50>.1f / %<p95>.1f', p50: arm.p50_duration_ms, p95: arm.p95_duration_ms), '-')
+        if x86.cold_start_ms || arm.cold_start_ms
+          x86_cs = x86.cold_start_ms ? format('%<v>.2f ms', v: x86.cold_start_ms) : '-'
+          arm_cs = arm.cold_start_ms ? format('%<v>.2f ms', v: arm.cold_start_ms) : '-'
+          print_arch_row('Cold Start / Init (ms)', x86_cs, arm_cs, '-')
+        end
+        print_arch_row('Avg Billed Duration (ms)', format('%<v>.2f ms', v: x86.avg_billed_duration_ms),
+                       format('%<v>.2f ms', v: arm.avg_billed_duration_ms),
+                       format('%<d>+.2f ms', d: report.billed_duration_delta_ms.to_f))
+        print_arch_row('Max Memory Used (MB)', format_mem_mb(x86.max_memory_used_mb),
+                       format_mem_mb(arm.max_memory_used_mb), format_mem_diff(report.memory_diff_mb))
+        print_arch_row('Compute Cost / ms ($)', format('$%<v>.10f', v: x86.compute_cost_per_ms_usd),
+                       format('$%<v>.10f', v: arm.compute_cost_per_ms_usd),
+                       format('-%<p>.1f%%', p: report.compute_rate_savings_pct.to_f))
+        print_arch_row('Compute Cost / 1M ms ($)', format('$%<v>.6f', v: x86.cost_per_1m_ms_usd),
+                       format('$%<v>.6f', v: arm.cost_per_1m_ms_usd),
+                       format('-%<p>.1f%%', p: report.compute_rate_savings_pct.to_f))
+        print_arch_row('Effective Cost / ms ($)', format('$%<v>.10f', v: x86.effective_cost_per_ms_usd),
+                       format('$%<v>.10f', v: arm.effective_cost_per_ms_usd),
+                       format_savings_delta(report.effective_cost_per_ms_savings_pct))
+        print_arch_row('Cost / 1M Invocations ($)', format('$%<v>.4f', v: x86.cost_per_1m_usd),
+                       format('$%<v>.4f', v: arm.cost_per_1m_usd),
+                       format_savings_delta(report.cost_savings_pct))
+        print_arch_row('Estimated Monthly Cost ($)', format('$%<v>.2f', v: x86.monthly_cost_usd),
+                       format('$%<v>.2f', v: arm.monthly_cost_usd),
+                       format_dollar_savings(report.monthly_savings_usd, '/mo'))
+        print_arch_row('Estimated Annual Cost ($)', format('$%<v>.2f', v: x86.annual_cost_usd),
+                       format('$%<v>.2f', v: arm.annual_cost_usd),
+                       format_dollar_savings(report.annual_savings_usd, '/yr'))
+
+        $stdout.puts ''
+        $stdout.puts '2. Visual Comparison Graphs:'
+        $stdout.puts report.render_comparison_graphs
+
+        unless report.volume_projections.empty?
+          $stdout.puts ''
+          $stdout.puts '3. Estimated Annual Savings Projection by Monthly Volume:'
+          $stdout.puts '  Monthly Traffic              | x86_64 / yr |  arm64 / yr | Monthly Sav. |  Annual Savings'
+          $stdout.puts "  #{'-' * 88}"
+          report.volume_projections.each do |proj|
+            $stdout.puts "  #{proj.label.ljust(28)} | " \
+                         "#{format('$%<x>.2f', x: proj.x86_annual_usd).rjust(11)} | " \
+                         "#{format('$%<a>.2f', a: proj.arm64_annual_usd).rjust(11)} | " \
+                         "#{format('$%<m>.2f', m: proj.monthly_savings_usd).rjust(12)} | " \
+                         "#{format('$%<y>.2f', y: proj.annual_savings_usd).rjust(15)}"
+          end
+        end
+
+        $stdout.puts ''
+        badge = case report.recommendation
+                when 'migrate_to_arm64' then 'MIGRATE TO ARM64 (Graviton)'
+                when 'keep_x86_64' then 'KEEP X86_64'
+                else 'NEUTRAL'
+                end
+        $stdout.puts "Recommendation: [#{badge}]"
+        $stdout.puts "  #{report.recommendation_reason}"
+        if report.migrate_recommended?
+          $stdout.puts '  Veltrunodefile Snippet:'
+          report.dsl_snippet.each_line { |line| $stdout.puts "    #{line}" }
+        end
+        report.diagnostics.each do |diag|
+          $stdout.puts "[WARN] [#{diag.code}] #{diag.summary}"
+          $stdout.puts "       Suggested action: #{diag.suggested_action}"
+        end
+        $stdout.puts '=' * 94
+      end
+
+      def print_arch_row(metric, x86_str, arm_str, delta_str)
+        $stdout.puts "  #{metric.ljust(28)} | #{x86_str.rjust(15)} | #{arm_str.rjust(17)} | #{delta_str}"
+      end
+
+      def format_comma_int(val)
+        val.to_i.to_s.reverse.gsub(/(\d{3})(?=\d)/, '\\1,').reverse
+      end
+
+      def format_mem_mb(val)
+        val ? "#{val} MB" : '-'
+      end
+
+      def format_mem_diff(diff)
+        return '-' if diff.nil?
+
+        diff >= 0 ? "+#{diff} MB" : "#{diff} MB"
+      end
+
+      def format_speed_change(speedup_pct)
+        return '-' if speedup_pct.nil?
+
+        speedup_pct >= 0 ? format('%<v>.1f%% faster', v: speedup_pct) : format('%<v>.1f%% slower', v: speedup_pct.abs)
+      end
+
+      def format_savings_delta(savings_pct)
+        return '-' if savings_pct.nil?
+
+        savings_pct >= 0 ? format('-%<v>.1f%% saved', v: savings_pct) : format('+%<v>.1f%% cost', v: savings_pct.abs)
+      end
+
+      def format_dollar_savings(amount, suffix)
+        return '-' if amount.nil?
+
+        if amount >= 0
+          format('Save $%<v>.2f%<s>s', v: amount, s: suffix)
+        else
+          format('+$%<v>.2f%<s>s', v: amount.abs, s: suffix)
+        end
+      end
+
       def execute_efs_cost
         @current_command = 'efs cost'
         name = @argv.first
@@ -3508,6 +3701,9 @@ module Veltrunode
             --monthly-read-gb <num>  Monthly read volume in GB for efs cost simulation
             --storage-class <type>   EFS storage redundancy class (standard|one-zone, default: standard)
             --archive-days <days>    Archive transition threshold in days for efs cost (default: 90)
+            --memory <mb>            Override memory size (MB) for bench arch x86_64 vs arm64 comparison
+            --warmup <count>         Warmup invocations per architecture for bench arch (default: 1)
+            --monthly-invocations    Monthly invocation volume for annual savings estimate (e.g. 10M, 1000000)
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -3550,6 +3746,7 @@ module Veltrunode
             local efs status           # Show status and mount mappings of local EFS NFS server
             local efs verify           # Verify POSIX UID/GID and file permissions on local EFS mounts
             tune NAME                  # Run AWS Lambda Power Tuning and recommend optimal memory for Veltrunodefile
+            bench arch NAME            # Benchmark identical function on x86_64 vs Graviton (arm64) & estimate savings
         HELP
 
         if @options[:format] == :json
@@ -3604,7 +3801,9 @@ module Veltrunode
             { name: 'local efs verify',
               description: 'Verify POSIX UID/GID and file permissions on local EFS mounts' },
             { name: 'tune NAME',
-              description: 'Run AWS Lambda Power Tuning and recommend optimal memory for Veltrunodefile' }
+              description: 'Run AWS Lambda Power Tuning and recommend optimal memory for Veltrunodefile' },
+            { name: 'bench arch NAME',
+              description: 'Benchmark identical function on x86_64 vs Graviton (arm64) & estimate savings' }
           ]
           output_json_success({ 'commands' => commands }, command: 'help')
         else

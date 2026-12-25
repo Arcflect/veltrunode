@@ -290,6 +290,32 @@ EFS の保存データ量とアクセス頻度に基づき、Standard / Infreque
   - `--archive-days <days>`: Archive 移行日数の指定（デフォルト: `90`）
   - `--region <region>` / `--file <path>` / `--format <text|json>`: 共通オプション
 
+### `veltrunode bench arch <function>`（エイリアス: `veltrunode graviton <function>` / `veltrunode compare arch <function>`）
+同一の Lambda デプロイパッケージ（コード・ハンドラー・環境変数・VPC/EFS 設定）を使用して、`x86_64` と `arm64`（AWS Graviton）の両アーキテクチャで一時ベンチマーク関数を自動作成・実行し、所要時間（Avg / p50 / p95 / Cold Start）・最大消費メモリ・実行ミリ秒あたり料金・視覚的な比較グラフ・推定年間削減額をまとめた定量レポートを出力します。測定終了後、作成した一時関数は `ensure` により自動で削除されます。
+
+```bash
+# 対象関数を x86_64 と arm64 の両方で実ベンチマークし、月間 1,000 万回呼び出し想定の年間削減額を試算
+veltrunode bench arch api --num 20 --monthly-invocations 10M
+
+# エイリアスでの実行（JSON 形式で CI / レポート連携）
+veltrunode graviton worker --memory 512 --payload '{"task":"resize"}' --format json
+```
+
+- **引数**:
+  - `function`: 比較対象の関数名（`Veltrunodefile` 内の `function` 定義名、またはデプロイ済み AWS Lambda 関数名）
+- **オプション**:
+  - `--num <count>`（エイリアス: `--iterations`）: 各アーキテクチャあたりの計測呼び出し回数（1〜100、デフォルト: `10`）
+  - `--warmup <count>`: 計測統計から除外するウォームアップ呼び出し回数（0〜10、デフォルト: `1`。初回 Init Duration をコールドスタート時間として別途記録）
+  - `--memory <mb>`: 比較計測時のメモリ割り当て（MB、128〜10,240。省略時は対象関数の現在メモリ値）
+  - `--monthly-invocations <num>`（エイリアス: `--monthly`）: 年間削減額試算に用いる月間呼び出し数（`1000000`, `10M`, `500K` 等の略記に対応。省略時は CloudWatch Metrics の直近 30 日間 Invocations 合計から自動取得し、取得不可時は `1,000,000` 回/月を既定値として使用）
+  - `--payload <json>` / `--event <path>`: 両アーキテクチャへ同一に送信するテストイベント JSON
+  - `--no-parallel`: 両アーキテクチャのベンチマークを並列ではなく逐次実行
+  - `--region <region>` / `--stage <stage>` / `--file <path>` / `--format <text|json>`: 共通オプション
+- **出力内容**:
+  - **比較テーブル**: Avg / p50 / p95 / Cold Start 所要時間（ms）、課金時間（Billed Duration）、最大消費メモリ（Max Memory Used）、実行 1 ms あたりコンピュート単価（`$/ms`・`$/1M ms`）、実効合計コスト/ms、100 万回呼び出し料金、月額・年額コスト
+  - **ASCII 比較グラフ**: 所要時間・ミリ秒あたりコンピュート料金・100 万回料金・消費メモリ・推定年間コストの横棒グラフ比較
+  - **推定年間削減額と規模別プロジェクション**: 対象トラフィックおよび `1M / 10M / 100M invokes/month` における月額・年間削減見込み（USD）、移行判定（`MIGRATE TO ARM64 (Graviton)` / `KEEP X86_64` / `NEUTRAL`）、および `architecture :arm64` の `Veltrunodefile` スニペット
+
 ## 終了コード (Exit Codes)
 
 - 0: 成功
