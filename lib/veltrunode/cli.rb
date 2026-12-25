@@ -13,6 +13,8 @@ require_relative 'compliance'
 require_relative 'deploy'
 require_relative 'destroy'
 require_relative 'cli/json_formatter'
+require_relative 'cli/completion_resolver'
+require_relative 'cli/completion_generator'
 
 module Veltrunode
   class CLI
@@ -144,6 +146,10 @@ module Veltrunode
         elsif match_command?('bench arch') || match_command?('graviton compare') ||
               match_command?('graviton') || match_command?('compare arch')
           execute_graviton_compare
+        elsif match_command?('__complete') || match_command?('completion candidates')
+          execute_dynamic_complete
+        elsif match_command?('completion')
+          execute_completion
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -2909,6 +2915,69 @@ module Veltrunode
         extract_single_option('--monthly-invocations', :monthly_invocations, aliases: ['--monthly'])
       end
 
+      def execute_completion
+        @current_command = 'completion'
+        shell_arg = @argv.first
+        if shell_arg.nil? || shell_arg.strip.empty?
+          supported = CompletionGenerator::SUPPORTED_SHELLS.join(', ')
+          return handle_error(
+            "Shell name is required (supported: #{supported}). Example: `veltrunode completion zsh`.",
+            EXIT_INVALID_INPUT
+          )
+        end
+
+        shell = CompletionGenerator.normalize_shell(shell_arg)
+        script = CompletionGenerator.generate(shell)
+
+        if @options[:format] == :json
+          output_json_success(
+            {
+              'shell' => shell,
+              'script' => script,
+              'install' => CompletionGenerator.install_instructions(shell)
+            }
+          )
+        else
+          $stdout.print(script)
+        end
+        EXIT_SUCCESS
+      rescue ArgumentError => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def execute_dynamic_complete
+        @current_command = '__complete'
+        kind = @argv[0]
+        prefix = @argv[1]
+        file_path = @options[:file] || 'Veltrunodefile'
+
+        if kind.nil? || kind.strip.empty?
+          if @options[:format] == :json
+            output_json_success(
+              {
+                'file' => file_path,
+                'candidates' => CompletionResolver.resolve_all(file_path: file_path)
+              }
+            )
+          end
+          return EXIT_SUCCESS
+        end
+
+        candidates = CompletionResolver.resolve(kind, file_path: file_path, prefix: prefix)
+        if @options[:format] == :json
+          output_json_success(
+            {
+              'kind' => kind,
+              'file' => file_path,
+              'candidates' => candidates
+            }
+          )
+        else
+          candidates.each { |item| $stdout.puts(item) }
+        end
+        EXIT_SUCCESS
+      end
+
       def execute_graviton_compare
         @current_command = 'bench arch'
         fn_name = @argv.first
@@ -3747,6 +3816,7 @@ module Veltrunode
             local efs verify           # Verify POSIX UID/GID and file permissions on local EFS mounts
             tune NAME                  # Run AWS Lambda Power Tuning and recommend optimal memory for Veltrunodefile
             bench arch NAME            # Benchmark identical function on x86_64 vs Graviton (arm64) & estimate savings
+            completion SHELL           # Generate shell completion script (bash, zsh, fish)
         HELP
 
         if @options[:format] == :json
@@ -3803,7 +3873,9 @@ module Veltrunode
             { name: 'tune NAME',
               description: 'Run AWS Lambda Power Tuning and recommend optimal memory for Veltrunodefile' },
             { name: 'bench arch NAME',
-              description: 'Benchmark identical function on x86_64 vs Graviton (arm64) & estimate savings' }
+              description: 'Benchmark identical function on x86_64 vs Graviton (arm64) & estimate savings' },
+            { name: 'completion SHELL',
+              description: 'Generate shell completion script (bash, zsh, fish)' }
           ]
           output_json_success({ 'commands' => commands }, command: 'help')
         else

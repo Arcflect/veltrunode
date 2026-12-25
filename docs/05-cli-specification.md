@@ -316,6 +316,32 @@ veltrunode graviton worker --memory 512 --payload '{"task":"resize"}' --format j
   - **ASCII 比較グラフ**: 所要時間・ミリ秒あたりコンピュート料金・100 万回料金・消費メモリ・推定年間コストの横棒グラフ比較
   - **推定年間削減額と規模別プロジェクション**: 対象トラフィックおよび `1M / 10M / 100M invokes/month` における月額・年間削減見込み（USD）、移行判定（`MIGRATE TO ARM64 (Graviton)` / `KEEP X86_64` / `NEUTRAL`）、および `architecture :arm64` の `Veltrunodefile` スニペット
 
+### `veltrunode completion <bash|zsh|fish>`
+各シェル（Bash / Zsh / Fish）向けのタブ補完スクリプトを標準出力へ生成します。サブコマンド（`build`, `deploy`, `plan`, `efs`, `layer`, `local efs`, `tune`, `bench arch` 等）やコマンド固有オプションの補完に加え、`veltrunode __complete`（エイリアス: `veltrunode completion candidates`）を通じて現在の `Veltrunodefile` から解析した関数名・ステージ名・Layer 名・EFS マウント名・スケジュール名・スタック名をリアルタイムに動的補完します。
+
+```bash
+# Bash（~/.bashrc へ追記して永続化）
+eval "$(veltrunode completion bash)"
+
+# Zsh（~/.zshrc の compinit 以降に追記、または fpath 配下へ _veltrunode として保存）
+eval "$(veltrunode completion zsh)"
+# または
+veltrunode completion zsh > "${fpath[1]}/_veltrunode"
+
+# Fish（即時適用、または completions ディレクトリへ保存）
+veltrunode completion fish | source
+# または
+veltrunode completion fish > ~/.config/fish/completions/veltrunode.fish
+```
+
+- **引数**:
+  - `shell`: 補完スクリプトを生成する対象シェル（`bash`, `zsh`, `fish`）
+- **オプション**:
+  - `--format <text|json>`: `text`（デフォルト）はシェルへそのまま `eval` / `source` 可能な純粋なスクリプトを出力。`json` は `data.shell`, `data.script`, `data.install` を含む構造化 JSON を出力
+- **動的補完の仕組み**:
+  - 補完時にコマンドライン上の `--file <path>`（省略時はカレントディレクトリの `Veltrunodefile`）を自動検出し、`veltrunode __complete <functions|stages|layers|mounts|schedules|stacks|vpcs>` を呼び出して定義済みリソース名を候補表示します。
+  - 編集途中で構文エラーや未設定の環境変数が含まれている `Veltrunodefile` でも、静的解析フォールバックにより補完エラーを出さず安全に関数名・ステージ名候補を返却します。
+
 ## 終了コード (Exit Codes)
 
 - 0: 成功
