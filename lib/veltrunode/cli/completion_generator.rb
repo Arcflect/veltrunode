@@ -35,6 +35,7 @@ module Veltrunode
         'bench' => 'Benchmark function across x86_64 and arm64 (Graviton)',
         'graviton' => 'Compare x86_64 vs Graviton (arm64) cost and performance',
         'compare' => 'Compare x86_64 vs Graviton (arm64) architecture',
+        'cost' => 'Estimate monthly AWS cost and generate FinOps PR diff reports',
         'completion' => 'Generate shell completion script (bash, zsh, fish)'
       }.freeze
 
@@ -78,6 +79,10 @@ module Veltrunode
         },
         'bench' => { 'arch' => 'Benchmark identical function on x86_64 vs Graviton (arm64)' },
         'compare' => { 'arch' => 'Compare x86_64 vs Graviton (arm64) cost and performance' },
+        'cost' => {
+          'estimate' => 'Estimate monthly AWS cost and output PR Markdown cost diff report',
+          'diff' => 'Compare monthly AWS cost against a baseline or Git ref'
+        },
         'completion' => {
           'bash' => 'Output Bash completion script',
           'zsh' => 'Output Zsh completion script',
@@ -134,6 +139,14 @@ module Veltrunode
                          --payload --event --no-parallel],
         'compare arch' => %w[--memory --warmup --num --iterations --monthly-invocations --monthly
                              --payload --event --no-parallel],
+        'cost estimate' => %w[--monthly-invocations --monthly --avg-duration-ms --duration-ms
+                              --efs-gb --efs-storage-gb --usage-file --baseline --compare
+                              --base-ref --pricing-source --use-pricing-api --include-free-tier
+                              --markdown --report-format --output -o],
+        'cost diff' => %w[--monthly-invocations --monthly --avg-duration-ms --duration-ms
+                          --efs-gb --efs-storage-gb --usage-file --baseline --compare
+                          --base-ref --pricing-source --use-pricing-api --include-free-tier
+                          --markdown --report-format --output -o],
         'completion' => %w[]
       }.freeze
 
@@ -172,7 +185,9 @@ module Veltrunode
         --thumbprint --max-session-duration --standard --report-format --template
         --nfs-image --nfs-port --uid --gid --power-values --memory-values --strategy
         --balanced-weight --num --iterations --payload --state-machine --memory --warmup
-        --monthly-invocations --monthly
+        --monthly-invocations --monthly --avg-duration-ms --duration-ms --efs-gb
+        --efs-storage-gb --usage-file --baseline --compare --diff-base --base-ref
+        --pricing-source
       ].freeze
 
       OPTION_VALUES = {
@@ -185,10 +200,11 @@ module Veltrunode
         '--strategy' => %w[balanced cost speed],
         '--access-pattern' => %w[hot balanced cold],
         '--storage-class' => %w[standard one-zone],
-        '--period' => %w[1h 24h 7d]
+        '--period' => %w[1h 24h 7d],
+        '--pricing-source' => %w[static api auto]
       }.freeze
 
-      FILE_OPTIONS = %w[--file --event --guardrails --template --output -o --env-file].freeze
+      FILE_OPTIONS = %w[--file --event --guardrails --template --output -o --env-file --usage-file --baseline].freeze
       DIR_OPTIONS = %w[--efs-dir].freeze
 
       INSTALL_INSTRUCTIONS = {

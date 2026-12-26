@@ -150,6 +150,8 @@ module Veltrunode
           execute_dynamic_complete
         elsif match_command?('completion')
           execute_completion
+        elsif match_command?('cost estimate') || match_command?('cost diff') || match_command?('cost')
+          execute_cost_estimate
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -560,6 +562,7 @@ module Veltrunode
         parse_tune_options!
         parse_efs_cost_options!
         parse_graviton_options!
+        parse_cost_estimate_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -2915,6 +2918,168 @@ module Veltrunode
         extract_single_option('--monthly-invocations', :monthly_invocations, aliases: ['--monthly'])
       end
 
+      def parse_cost_estimate_options!
+        extract_single_option('--avg-duration-ms', :avg_duration_ms, aliases: ['--duration-ms'])
+        extract_single_option('--efs-gb', :efs_storage_gb, aliases: ['--efs-storage-gb'])
+        extract_single_option('--usage-file', :usage_file)
+        extract_single_option('--baseline', :cost_baseline, aliases: ['--compare', '--diff-base'])
+        extract_single_option('--base-ref', :cost_base_ref)
+        extract_single_option('--pricing-source', :pricing_source)
+
+        if @argv.include?('--use-pricing-api')
+          @options[:pricing_source] = 'api'
+          @argv.delete('--use-pricing-api')
+        end
+        if @argv.include?('--include-free-tier') || @argv.include?('--free-tier')
+          @options[:include_free_tier] = true
+          @argv.delete('--include-free-tier')
+          @argv.delete('--free-tier')
+        end
+        return unless @argv.include?('--markdown') || @argv.include?('--pr-comment')
+
+        @options[:cost_markdown] = true
+        @argv.delete('--markdown')
+        @argv.delete('--pr-comment')
+      end
+
+      def execute_cost_estimate
+        @current_command = 'cost estimate'
+        application = load_application!
+
+        opts = {
+          monthly_invocations: @options[:monthly_invocations],
+          avg_duration_ms: @options[:avg_duration_ms],
+          efs_storage_gb: @options[:efs_storage_gb],
+          usage_file: @options[:usage_file],
+          include_free_tier: @options[:include_free_tier] || false,
+          pricing_source: @options[:pricing_source] || 'static',
+          aws_region: @options[:region],
+          stage: @options[:stage],
+          baseline: @options[:cost_baseline],
+          base_ref: @options[:cost_base_ref],
+          veltrunodefile_path: @options[:file] || 'Veltrunodefile'
+        }
+
+        report = Veltrunode::AWS::CostEstimator.estimate(application, **opts)
+        markdown_str = Veltrunode::AWS::CostMarkdownReporter.render(report)
+        output_path = @options[:output].to_s.strip
+        output_path = nil if output_path.empty?
+
+        write_cost_report_file(report, markdown_str, output_path) if output_path
+
+        if @options[:format] == :json
+          payload = report.to_h
+          payload['markdown'] = markdown_str
+          payload['output_path'] = output_path if output_path
+          output_json_success(payload, report.diagnostics)
+        elsif output_path
+          output_cost_estimate_text(report)
+          $stdout.puts "Cost report written to: #{output_path}"
+        elsif cost_markdown_requested?
+          $stdout.print(markdown_str)
+        else
+          output_cost_estimate_text(report)
+        end
+        EXIT_SUCCESS
+      rescue ArgumentError, Veltrunode::Error => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def cost_markdown_requested?
+        @options[:cost_markdown] ||
+          @options[:format] == :markdown ||
+          @options[:report_format].to_s.downcase == 'markdown'
+      end
+
+      def write_cost_report_file(report, markdown_str, output_path)
+        path_str = output_path.to_s
+        FileUtils.mkdir_p(File.dirname(File.expand_path(path_str)))
+        fmt = @options[:report_format].to_s.downcase
+        if fmt == 'json' || (fmt.empty? && path_str.end_with?('.json'))
+          File.write(path_str, "#{JSON.pretty_generate(report.to_h)}\n")
+        else
+          File.write(path_str, markdown_str)
+        end
+      end
+
+      def output_cost_estimate_text(report)
+        $stdout.puts '=' * 94
+        $stdout.puts "  Veltrunode FinOps Monthly Cost Estimate (#{report.application_name} / #{report.stage})"
+        $stdout.puts '=' * 94
+        assump = report.usage_assumptions
+        $stdout.puts "Region:        #{report.region} | Pricing Source: #{report.pricing_source}"
+        $stdout.puts "Assumptions:   #{format_comma_int(assump['monthly_invocations'])} invokes/mo | " \
+                     "#{assump['avg_duration_ms']} ms avg | #{assump['efs_storage_gb']} GB EFS | " \
+                     "Free Tier: #{report.include_free_tier}"
+        $stdout.puts "Total Cost:    #{format('$%<m>.2f', m: report.total_monthly_usd)} / month " \
+                     "(#{format('$%<a>.2f', a: report.total_annual_usd)} / year)"
+
+        if report.diff?
+          pct = report.delta_pct ? format(' (%<p>+.1f%%)', p: report.delta_pct) : ''
+          $stdout.puts "Baseline Diff: #{format('$%<b>.2f', b: report.baseline_monthly_usd)} -> " \
+                       "#{format('$%<c>.2f', c: report.total_monthly_usd)} / mo " \
+                       "(#{format_signed_dollar_str(report.delta_monthly_usd)}/mo#{pct}, " \
+                       "#{format_signed_dollar_str(report.delta_annual_usd)}/yr) [vs #{report.baseline_label}]"
+        end
+
+        $stdout.puts ''
+        if report.diff?
+          $stdout.puts '1. Cost Diff by Resource:'
+          $stdout.puts '  Status  | Service              | Resource             |  Before/mo |   After/mo |    Diff/mo'
+          $stdout.puts "  #{'-' * 90}"
+          report.resource_diffs.each do |d|
+            tag = case d.status
+                  when :added then '[+]'
+                  when :removed then '[-]'
+                  when :changed then '[~]'
+                  else '[=]'
+                  end
+            $stdout.puts "  #{tag.ljust(7)} | #{d.service.ljust(20)} | #{d.resource_name.ljust(20)} | " \
+                         "#{format('$%<b>.2f', b: d.before_monthly_usd).rjust(10)} | " \
+                         "#{format('$%<a>.2f', a: d.after_monthly_usd).rjust(10)} | " \
+                         "#{format_signed_dollar_str(d.delta_monthly_usd).rjust(10)}"
+          end
+        else
+          $stdout.puts '1. Estimated Cost by Resource:'
+          $stdout.puts '  Service              | Resource             |  Monthly  |   Annual  | Details'
+          $stdout.puts "  #{'-' * 90}"
+          report.resources.each do |res|
+            $stdout.puts "  #{res.service.ljust(20)} | #{res.resource_name.ljust(20)} | " \
+                         "#{format('$%<m>.2f', m: res.monthly_cost_usd).rjust(9)} | " \
+                         "#{format('$%<a>.2f', a: res.annual_cost_usd).rjust(9)} | #{res.details}"
+          end
+        end
+
+        $stdout.puts ''
+        $stdout.puts '2. Breakdown by AWS Service:'
+        report.service_totals.each do |svc, amt|
+          $stdout.puts "  - #{svc.ljust(28)}: #{format('$%<m>.2f', m: amt).rjust(9)} / mo " \
+                       "(#{format('$%<a>.2f', a: amt * 12.0).rjust(10)} / yr)"
+        end
+
+        unless report.recommendations.empty?
+          $stdout.puts ''
+          $stdout.puts 'FinOps Optimization Hints:'
+          report.recommendations.each { |rec| $stdout.puts "  * #{rec}" }
+        end
+
+        report.diagnostics.each do |diag|
+          $stdout.puts "[WARN] [#{diag.code}] #{diag.summary}"
+        end
+        $stdout.puts '=' * 94
+      end
+
+      def format_signed_dollar_str(val)
+        v = val.to_f
+        if v.positive?
+          format('+$%<n>.2f', n: v)
+        elsif v.negative?
+          format('-$%<n>.2f', n: v.abs)
+        else
+          '$0.00'
+        end
+      end
+
       def execute_completion
         @current_command = 'completion'
         shell_arg = @argv.first
@@ -3772,7 +3937,16 @@ module Veltrunode
             --archive-days <days>    Archive transition threshold in days for efs cost (default: 90)
             --memory <mb>            Override memory size (MB) for bench arch x86_64 vs arm64 comparison
             --warmup <count>         Warmup invocations per architecture for bench arch (default: 1)
-            --monthly-invocations    Monthly invocation volume for annual savings estimate (e.g. 10M, 1000000)
+            --monthly-invocations    Monthly invocation volume for annual savings / cost estimate (e.g. 10M)
+            --avg-duration-ms <ms>   Average Lambda execution duration in ms for cost estimate (default: 100)
+            --efs-gb <gb>            Estimated EFS storage size in GB per mount for cost estimate (default: 10)
+            --usage-file <path>      YAML/JSON per-resource usage overrides file for cost estimate
+            --baseline <path>        Baseline JSON snapshot or Veltrunodefile for cost diff calculation
+            --base-ref <git-ref>     Git ref (e.g. origin/main) to compare Veltrunodefile cost diff against
+            --pricing-source <src>   Pricing source for cost estimate (static|api|auto, default: static)
+            --use-pricing-api        Query AWS Pricing API (with static fallback) for cost estimate
+            --include-free-tier      Deduct AWS Lambda Always-Free Tier credit in cost estimate
+            --markdown               Output PR-ready Markdown cost diff report for cost estimate
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -3816,6 +3990,7 @@ module Veltrunode
             local efs verify           # Verify POSIX UID/GID and file permissions on local EFS mounts
             tune NAME                  # Run AWS Lambda Power Tuning and recommend optimal memory for Veltrunodefile
             bench arch NAME            # Benchmark identical function on x86_64 vs Graviton (arm64) & estimate savings
+            cost estimate              # Estimate monthly AWS cost & output PR Markdown cost diff report (FinOps)
             completion SHELL           # Generate shell completion script (bash, zsh, fish)
         HELP
 
@@ -3874,6 +4049,8 @@ module Veltrunode
               description: 'Run AWS Lambda Power Tuning and recommend optimal memory for Veltrunodefile' },
             { name: 'bench arch NAME',
               description: 'Benchmark identical function on x86_64 vs Graviton (arm64) & estimate savings' },
+            { name: 'cost estimate',
+              description: 'Estimate monthly AWS cost & output PR Markdown cost diff report (FinOps)' },
             { name: 'completion SHELL',
               description: 'Generate shell completion script (bash, zsh, fish)' }
           ]
