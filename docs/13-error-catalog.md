@@ -31,6 +31,8 @@
 - **VLT-AWS-GRAVITON-002**: x86_64 または arm64 ベンチマークの全試行失敗 (all invocations failed on one or both architectures)
 - **VLT-AWS-GRAVITON-LAYER**: Graviton (arm64) 移行時のネイティブ Layer 互換性注意警告 (attached layers may require arm64 rebuild)
 - **VLT-AWS-GRAVITON-CLEANUP**: 一時ベンチマーク関数の削除失敗警告 (failed to delete temporary benchmark Lambda function)
+- **VLT-AWS-COST-PRICING**: AWS Pricing API 呼び出し失敗またはクライアント未利用時の静的料金表フォールバック警告 (AWS Pricing API query failed or unavailable; fell back to built-in static regional pricing catalog)
+- **VLT-AWS-COST-BASELINE**: `--base-ref` で指定した Git ベースライン `Veltrunodefile` の取得または解析失敗警告 (failed to load or parse baseline Veltrunodefile from git ref; cost diff skipped)
 - **VLT-AWS-VPC-SUBNET**: Lambda 配置サブネットの未存在・非 available・VPC 不一致 (subnet unavailable or VPC mismatch)
 - **VLT-AWS-VPC-SINGLE-AZ**: Lambda 配置サブネットが単一 AZ のみであることの警告 (subnets span only a single AZ)
 - **VLT-AWS-VPC-ROUTE-BLACKHOLE**: サブネットのルートテーブルにブラックホールルートが存在 (blackhole route detected)

@@ -316,6 +316,71 @@ veltrunode graviton worker --memory 512 --payload '{"task":"resize"}' --format j
   - **ASCII 比較グラフ**: 所要時間・ミリ秒あたりコンピュート料金・100 万回料金・消費メモリ・推定年間コストの横棒グラフ比較
   - **推定年間削減額と規模別プロジェクション**: 対象トラフィックおよび `1M / 10M / 100M invokes/month` における月額・年間削減見込み（USD）、移行判定（`MIGRATE TO ARM64 (Graviton)` / `KEEP X86_64` / `NEUTRAL`）、および `architecture :arm64` の `Veltrunodefile` スニペット
 
+### `veltrunode cost estimate`（エイリアス: `veltrunode cost diff` / `veltrunode cost`）
+デプロイ前にインフラ構成変更が月額・年額の AWS 費用へ与える影響を事前予測（FinOps）します。`Veltrunodefile` で定義された Lambda 関数（アーキテクチャ `x86_64` / `arm64`、メモリサイズ、512 MB 超のエフェメラルストレージ、エイリアスの Provisioned Concurrency）、EFS マウント（Standard / IA / Archive ライフサイクル比率および Provisioned Throughput）、CloudWatch Alarms、API Gateway（HTTP / REST）、EventBridge Scheduler、およびマルチスタック構成全体を集計し、ターミナル表・構造化 JSON・PR コメント向け Markdown コスト差分レポートを出力します。
+
+```bash
+# 基本的な月額・年額コスト見積もり（デフォルトは内蔵のリージョン別静的料金表を使用）
+veltrunode cost estimate --monthly-invocations 5M --avg-duration-ms 150 --efs-gb 100
+
+# AWS Pricing API から最新単価を取得して見積もり（権限不足やオフライン時は静的料金表へ安全にフォールバック）
+veltrunode cost estimate --use-pricing-api --usage-file .veltrunode/usage.yml
+
+# origin/main ブランチの Veltrunodefile と比較し、PR 連携用 Markdown コスト差分レポートを出力
+veltrunode cost estimate --base-ref origin/main --monthly-invocations 10M --markdown > cost-diff.md
+
+# 事前保存した JSON スナップショットまたは比較元 Veltrunodefile との差分をファイル出力
+veltrunode cost estimate --baseline baseline-cost.json --output reports/pr-cost-diff.md
+```
+
+- **オプション**:
+  - `--monthly-invocations <num>`（エイリアス: `--monthly`）: 関数あたりの既定月間呼び出し数（`1000000`, `10M`, `500K`, `1.5B` 等の略記に対応。デフォルト: `1,000,000`）
+  - `--avg-duration-ms <ms>`（エイリアス: `--duration-ms`）: 関数あたりの既定平均実行時間（ms、デフォルト: `100`）
+  - `--efs-gb <gb>`（エイリアス: `--efs-storage-gb`）: EFS マウントあたりの既定保存データ量（GB、デフォルト: `10`）
+  - `--usage-file <path>`: 関数ごと・EFS マウントごと・API Gateway ごとの予想トラフィックやストレージ容量を上書きする YAML / JSON ファイル
+  - `--baseline <path>`（エイリアス: `--compare`, `--diff-base`）: 比較ベースラインとする過去の見積もり JSON スナップショットまたは変更前 `Veltrunodefile` のパス
+  - `--base-ref <git-ref>`: `git show <ref>:<Veltrunodefile>` でベースライン定義を取得してコスト差分を算出する Git 参照（例: `origin/main`）
+  - `--pricing-source <static|api|auto>`: 料金単価ソースの指定（デフォルト: `static`）。`api` / `auto` 指定時は `aws-sdk-pricing`（`us-east-1` エンドポイント）から `AWSLambda` / `AmazonEFS` のオンデマンド単価を取得し、取得失敗時は `VLT-AWS-COST-PRICING` 警告付きで内蔵のリージョン別静的料金表へフォールバックします
+  - `--use-pricing-api`: `--pricing-source api` のショートハンドフラグ
+  - `--include-free-tier`（エイリアス: `--free-tier`）: AWS Lambda の Always-Free Tier（月間 100 万リクエスト + 400,000 GB-秒）を控除して試算
+  - `--markdown`（エイリアス: `--pr-comment`）: GitHub / GitLab PR コメント貼り付け用の生 Markdown レポート（`<!-- veltrunode-cost-estimate -->` マーカー・影響サマリー・リソース別増減テーブル・サービス別構成比・FinOps 最適化ヒント・折りたたみ前提条件ブロック付き）を標準出力へ直接出力
+  - `--report-format <markdown|json>`: `--output` 出力時のフォーマット明示指定（省略時は拡張子 `.json` なら JSON、それ以外は Markdown を出力）
+  - `--output <path>` / `-o <path>`: レポート（Markdown またはベースライン用 JSON スナップショット）を指定パスへ保存
+  - `--region <region>` / `--stage <stage>` / `--file <path>` / `--format <text|json|markdown>`: 共通オプション（`--format json` では `data.markdown` にも PR 用 Markdown 文字列を格納）
+
+- **`--usage-file`（YAML）の記述例**:
+```yaml
+functions:
+  api:
+    monthly_invocations: 20M
+    avg_duration_ms: 180
+  worker:
+    monthly_invocations: 500K
+    avg_duration_ms: 1200
+efs:
+  shared_data:
+    storage_gb: 250
+    ia_ratio: 0.7
+    archive_ratio: 0.1
+api_gateway:
+  monthly_requests: 20M
+```
+
+- **GitHub Actions での PR コスト差分コメント連携例**:
+```yaml
+- name: Estimate AWS Cost Diff
+  run: |
+    veltrunode cost estimate \
+      --base-ref origin/${{ github.base_ref }} \
+      --usage-file .veltrunode/usage.yml \
+      --output cost-report.md
+- name: Comment PR with Cost Diff
+  uses: marocchino/sticky-pull-request-comment@v2
+  with:
+    header: veltrunode-cost-estimate
+    path: cost-report.md
+```
+
 ### `veltrunode completion <bash|zsh|fish>`
 各シェル（Bash / Zsh / Fish）向けのタブ補完スクリプトを標準出力へ生成します。サブコマンド（`build`, `deploy`, `plan`, `efs`, `layer`, `local efs`, `tune`, `bench arch` 等）やコマンド固有オプションの補完に加え、`veltrunode __complete`（エイリアス: `veltrunode completion candidates`）を通じて現在の `Veltrunodefile` から解析した関数名・ステージ名・Layer 名・EFS マウント名・スケジュール名・スタック名をリアルタイムに動的補完します。
 
