@@ -558,7 +558,7 @@ module Veltrunode
                          @monthly_invocations
                        end
 
-        http_apis = app.respond_to?(:http_apis) ? Array(app.http_apis) : []
+        http_apis = all_http_apis(app)
         http_apis.each do |api|
           name = api.respond_to?(:name) ? api.name.to_s : 'http_api'
           reqs = default_reqs
@@ -574,7 +574,7 @@ module Veltrunode
           )
         end
 
-        rest_apis = app.respond_to?(:rest_apis) ? Array(app.rest_apis) : []
+        rest_apis = all_rest_apis(app)
         rest_apis.each do |api|
           name = api.respond_to?(:name) ? api.name.to_s : 'rest_api'
           reqs = default_reqs
@@ -809,7 +809,7 @@ module Veltrunode
       end
 
       def all_mounts(app)
-        mounts = app.respond_to?(:mounts) ? Array(app.mounts) : []
+        mounts = app.respond_to?(:mounts) ? Array(app.mounts).dup : []
         if app.respond_to?(:stacks) && !Array(app.stacks).empty?
           Array(app.stacks).each do |st|
             mounts.concat(Array(st.mounts)) if st.respond_to?(:mounts)
@@ -819,7 +819,7 @@ module Veltrunode
       end
 
       def all_schedules(app)
-        scheds = app.respond_to?(:schedules) ? Array(app.schedules) : []
+        scheds = app.respond_to?(:schedules) ? Array(app.schedules).dup : []
         if app.respond_to?(:stacks) && !Array(app.stacks).empty?
           Array(app.stacks).each do |st|
             scheds.concat(Array(st.schedules)) if st.respond_to?(:schedules)
@@ -828,8 +828,28 @@ module Veltrunode
         scheds.uniq { |s| s.name.to_s }
       end
 
+      def all_http_apis(app)
+        apis = app.respond_to?(:http_apis) ? Array(app.http_apis).dup : []
+        if app.respond_to?(:stacks) && !Array(app.stacks).empty?
+          Array(app.stacks).each do |st|
+            apis.concat(Array(st.http_apis)) if st.respond_to?(:http_apis)
+          end
+        end
+        apis.uniq { |a| a.respond_to?(:name) ? a.name.to_s : a.object_id.to_s }
+      end
+
+      def all_rest_apis(app)
+        apis = app.respond_to?(:rest_apis) ? Array(app.rest_apis).dup : []
+        if app.respond_to?(:stacks) && !Array(app.stacks).empty?
+          Array(app.stacks).each do |st|
+            apis.concat(Array(st.rest_apis)) if st.respond_to?(:rest_apis)
+          end
+        end
+        apis.uniq { |a| a.respond_to?(:name) ? a.name.to_s : a.object_id.to_s }
+      end
+
       def extract_collection(col)
-        col.is_a?(Hash) ? col.values : Array(col)
+        col.is_a?(Hash) ? col.values : Array(col).dup
       end
 
       def extract_provisioned_concurrency(fn)

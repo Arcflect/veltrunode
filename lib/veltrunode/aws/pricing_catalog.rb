@@ -260,15 +260,15 @@ module Veltrunode
           usd = extract_first_usd_price(product)
           next unless usd&.positive?
 
-          if storage_class == 'General Purpose' || usage.include?('TimedStorage-ByteHrs')
-            rates[:efs_standard_gb_month] = usd
-            api_keys << 'efs_standard_gb_month'
+          if storage_class.include?('Archive') || usage.include?('ArchiveTimedStorage')
+            rates[:efs_archive_gb_month] = usd
+            api_keys << 'efs_archive_gb_month'
           elsif storage_class.include?('Infrequent Access') || usage.include?('IATimedStorage')
             rates[:efs_ia_gb_month] = usd
             api_keys << 'efs_ia_gb_month'
-          elsif storage_class.include?('Archive') || usage.include?('ArchiveTimedStorage')
-            rates[:efs_archive_gb_month] = usd
-            api_keys << 'efs_archive_gb_month'
+          elsif storage_class == 'General Purpose' || usage.include?('TimedStorage-ByteHrs')
+            rates[:efs_standard_gb_month] = usd
+            api_keys << 'efs_standard_gb_month'
           end
         end
         api_keys.uniq!
