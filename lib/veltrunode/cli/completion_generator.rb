@@ -36,6 +36,7 @@ module Veltrunode
         'graviton' => 'Compare x86_64 vs Graviton (arm64) cost and performance',
         'compare' => 'Compare x86_64 vs Graviton (arm64) architecture',
         'cost' => 'Estimate monthly AWS cost and generate FinOps PR diff reports',
+        'mock' => 'Generate mock AWS Lambda event JSON for local testing',
         'completion' => 'Generate shell completion script (bash, zsh, fish)'
       }.freeze
 
@@ -82,6 +83,16 @@ module Veltrunode
         'cost' => {
           'estimate' => 'Estimate monthly AWS cost and output PR Markdown cost diff report',
           'diff' => 'Compare monthly AWS cost against a baseline or Git ref'
+        },
+        'mock' => {
+          'event' => 'Generate standard AWS event JSON (s3:put, sqs:receive, apigw:v2, scheduler:trigger)'
+        },
+        'mock event' => {
+          's3:put' => 'Amazon S3 ObjectCreated:Put event notification',
+          'sqs:receive' => 'Amazon SQS Lambda event source mapping batch payload',
+          'apigw:v2' => 'Amazon API Gateway HTTP API (Payload Format 2.0) request event',
+          'scheduler:trigger' => 'Amazon EventBridge Scheduler / Scheduled Event trigger payload',
+          'list' => 'List all supported mock event services and parameters'
         },
         'completion' => {
           'bash' => 'Output Bash completion script',
@@ -147,6 +158,12 @@ module Veltrunode
                           --efs-gb --efs-storage-gb --usage-file --baseline --compare
                           --base-ref --pricing-source --use-pricing-api --include-free-tier
                           --markdown --report-format --output -o],
+        'mock event' => %w[--bucket --key --size --etag --event-name --queue --queue-name --body
+                           --message --message-id --message-group-id --deduplication-id --attr
+                           --method --http-method --path --route-key --query --path-param --header
+                           --base64 --api-id --host --schedule-name --schedule --schedule-group
+                           --source --detail-type --detail --payload --account-id --time --records
+                           --count --param --compact --minify --list --output -o],
         'completion' => %w[]
       }.freeze
 
@@ -187,7 +204,11 @@ module Veltrunode
         --balanced-weight --num --iterations --payload --state-machine --memory --warmup
         --monthly-invocations --monthly --avg-duration-ms --duration-ms --efs-gb
         --efs-storage-gb --usage-file --baseline --compare --diff-base --base-ref
-        --pricing-source
+        --pricing-source --key --size --etag --event-name --queue --queue-name --body
+        --message --message-id --message-group-id --deduplication-id --attr --method
+        --http-method --path --route-key --query --path-param --header --api-id
+        --schedule-name --schedule --schedule-group --source --detail-type --detail
+        --account-id --time --records --param
       ].freeze
 
       OPTION_VALUES = {
@@ -201,7 +222,9 @@ module Veltrunode
         '--access-pattern' => %w[hot balanced cold],
         '--storage-class' => %w[standard one-zone],
         '--period' => %w[1h 24h 7d],
-        '--pricing-source' => %w[static api auto]
+        '--pricing-source' => %w[static api auto],
+        '--method' => %w[GET POST PUT PATCH DELETE HEAD OPTIONS],
+        '--http-method' => %w[GET POST PUT PATCH DELETE HEAD OPTIONS]
       }.freeze
 
       FILE_OPTIONS = %w[--file --event --guardrails --template --output -o --env-file --usage-file --baseline].freeze
@@ -774,7 +797,7 @@ module Veltrunode
       def zsh_subcommand_cases(indent:)
         pad = ' ' * indent
         SUBCOMMANDS.map do |parent, children|
-          entries = children.map { |name, desc| "'#{name}:#{escape_zsh(desc)}'" }.join(' ')
+          entries = children.map { |name, desc| "'#{name.gsub(':', '\\:')}:#{escape_zsh(desc)}'" }.join(' ')
           "\"#{parent}\") subcmds=(#{entries}) ;;"
         end.join("\n#{pad}")
       end

@@ -2,6 +2,7 @@
 
 require_relative 'local/posix_permission_checker'
 require_relative 'local/efs_nfs_server'
+require_relative 'local/mock_event_generator'
 
 module Veltrunode
   # ローカル開発・エミュレーション（Docker NFS サーバーによるローカル EFS 等）ファサード。

@@ -65,6 +65,28 @@ bundle exec rspec spec/property_spec.rb
 bundle exec rspec
 ```
 
+## ローカルモックイベントテスト (Local Mock Event Generation)
+
+S3、SQS、API Gateway HTTP API (v2)、EventBridge Scheduler などの AWS イベントペイロードを手作業で記述せずにローカルテストを反復実行できるよう、`veltrunode mock event <service>` ユーティリティを提供しています。
+
+```bash
+# 1. モックイベントをテストフィクスチャとしてファイルへ保存して繰り返し利用
+veltrunode mock event apigw:v2 \
+  --method POST \
+  --path '/v1/orders?env=test' \
+  --header 'X-Api-Key: local-dev' \
+  --body '{"sku":"ITEM-1","qty":2}' \
+  --output events/create_order.json
+
+veltrunode invoke local create_order --event events/create_order.json
+
+# 2. 標準出力から invoke local へ直接パイプしてワンショット検証
+veltrunode mock event s3:put --bucket uploads-dev --key incoming/sample.csv \
+  | veltrunode invoke local ingest --event -
+```
+
+ユニットテスト（`spec/veltrunode/local/mock_event_generator_spec.rb`）では、全 4 サービス（`s3:put`, `sqs:receive`, `apigw:v2`, `scheduler:trigger`）の AWS 公式スキーマ準拠性、S3 キー URL エンコード・SQS `md5OfBody` / FIFO 属性・API Gateway クエリ／ヘッダー／Base64 変換・EventBridge Scheduler JSON `detail` パース、ファイル出力、および `veltrunode invoke local --event -` とのパイプ結合動作を自動検証します。
+
 ## ローカル EFS / NFS エミュレーションテスト (Local EFS & POSIX Permission Testing)
 
 AWS へのデプロイを行わずに Lambda + EFS 連携コードのファイル I/O や POSIX パーミッション（UID/GID、セカンダリ GID、ルートディレクトリモード）を検証するため、Docker NFS サーバーコンテナを用いたローカルテストワークフローをサポートしています。
