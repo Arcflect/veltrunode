@@ -16,6 +16,8 @@ module Veltrunode
       DEFAULT_ACCOUNT_ID = '123456789012'
       MAX_RECORDS = 100
 
+      HTTP_METHODS = %w[GET POST PUT PATCH DELETE HEAD OPTIONS ANY].freeze
+
       SERVICE_CATALOG = {
         's3:put' => {
           aliases: %w[s3 s3:object-created s3:putobject],
@@ -26,6 +28,17 @@ module Veltrunode
           aliases: %w[sqs sqs:message],
           description: 'Amazon SQS Lambda event source mapping batch payload',
           parameters: %w[queue body message_id message_group_id deduplication_id attributes region account_id records]
+        },
+        'apigw:v2' => {
+          aliases: %w[apigw apigw:http http-api http_api],
+          description: 'Amazon API Gateway HTTP API (Payload Format Version 2.0) request event',
+          parameters: %w[method path route_key query path_params headers body base64 stage api_id host region
+                         account_id]
+        },
+        'scheduler:trigger' => {
+          aliases: %w[scheduler eventbridge eventbridge:schedule eventbridge:scheduled],
+          description: 'Amazon EventBridge Scheduler / Scheduled Event trigger payload',
+          parameters: %w[schedule_name schedule_group source detail_type detail time region account_id]
         }
       }.freeze
 
@@ -33,6 +46,13 @@ module Veltrunode
       Result = Struct.new(:service, :payload, :metadata, keyword_init: true) do
         def to_json_string(compact: false)
           compact ? "#{JSON.generate(payload)}\n" : "#{JSON.pretty_generate(payload)}\n"
+        end
+
+        def write(output_path, compact: false)
+          path_str = output_path.to_s
+          FileUtils.mkdir_p(File.dirname(File.expand_path(path_str)))
+          File.write(path_str, to_json_string(compact: compact))
+          path_str
         end
 
         def to_h
@@ -81,6 +101,12 @@ module Veltrunode
           new(service, **).generate
         end
 
+        def write(service, output_path, compact: false, **)
+          result = service.is_a?(Result) ? service : generate(service, **)
+          result.write(output_path, compact: compact)
+          result
+        end
+
         def parse_key_value_pairs(entries, separator: '=')
           Array(entries).each_with_object({}) do |entry, memo|
             if entry.is_a?(Hash)
@@ -122,6 +148,10 @@ module Veltrunode
                     build_s3_put_event
                   when 'sqs:receive'
                     build_sqs_receive_event
+                  when 'apigw:v2'
+                    build_apigw_v2_event
+                  when 'scheduler:trigger'
+                    build_scheduler_trigger_event
                   else
                     raise ArgumentError, "Unsupported mock event service '#{@service}'."
                   end
@@ -329,6 +359,148 @@ module Veltrunode
         return JSON.generate(val) if val.is_a?(Hash) || val.is_a?(Array)
 
         val.to_s
+      end
+
+      def build_apigw_v2_event
+        http_method = resolve_http_method
+        raw_path, inline_query = split_path_and_query(non_empty_param('path', default: '/items'))
+        query_params = merge_query_parameters(inline_query, @params['query'])
+        raw_query = query_params.empty? ? '' : URI.encode_www_form(query_params)
+        path_params = parse_optional_pairs(@params['path_params'] || @params['path_param'], separator: '=')
+
+        stage = non_empty_param('stage', default: '$default')
+        api_id = non_empty_param('api_id', default: 'veltrunode01')
+        domain = non_empty_param('host', default: "#{api_id}.execute-api.#{region}.amazonaws.com")
+        route_key = non_empty_param('route_key', default: "#{http_method} #{raw_path}")
+        body_raw = @params.key?('body') ? normalize_body_string(@params['body'], default: nil) : nil
+        base64_encoded = truthy?(@params['base64'])
+        body_val = body_raw && base64_encoded ? Base64.strict_encode64(body_raw) : body_raw
+        headers = build_apigw_headers(domain, body_raw)
+
+        event = {
+          'version' => '2.0',
+          'routeKey' => route_key,
+          'rawPath' => raw_path,
+          'rawQueryString' => raw_query,
+          'headers' => headers,
+          'requestContext' => {
+            'accountId' => account_id,
+            'apiId' => api_id,
+            'domainName' => domain,
+            'domainPrefix' => domain.split('.').first,
+            'http' => {
+              'method' => http_method,
+              'path' => raw_path,
+              'protocol' => 'HTTP/1.1',
+              'sourceIp' => '127.0.0.1',
+              'userAgent' => headers['user-agent']
+            },
+            'requestId' => SecureRandom.uuid,
+            'routeKey' => route_key,
+            'stage' => stage,
+            'time' => event_time.strftime('%d/%b/%Y:%H:%M:%S +0000'),
+            'timeEpoch' => (event_time.to_f * 1000).to_i
+          },
+          'isBase64Encoded' => base64_encoded
+        }
+        event['queryStringParameters'] = query_params unless query_params.empty?
+        event['pathParameters'] = path_params unless path_params.empty?
+        event['body'] = body_val unless body_val.nil?
+        event
+      end
+
+      def resolve_http_method
+        raw = non_empty_param('method', fallback_key: 'http_method', default: 'GET').upcase
+        return raw if HTTP_METHODS.include?(raw)
+
+        raise ArgumentError, "Invalid --method '#{raw}'. Supported methods: #{HTTP_METHODS.join(', ')}."
+      end
+
+      def split_path_and_query(raw_path)
+        path_part, query_part = raw_path.split('?', 2)
+        normalized = path_part.to_s.strip
+        normalized = '/items' if normalized.empty?
+        normalized = "/#{normalized}" unless normalized.start_with?('/')
+        [normalized, query_part]
+      end
+
+      def merge_query_parameters(inline_query, extra_query)
+        merged = {}
+        URI.decode_www_form(inline_query).each { |k, v| merged[k] = v } if inline_query && !inline_query.empty?
+
+        Array(extra_query).each do |entry|
+          if entry.is_a?(Hash)
+            entry.each { |k, v| merged[k.to_s] = v.to_s }
+          elsif entry.to_s.include?('&') && !entry.to_s.start_with?('{')
+            URI.decode_www_form(entry.to_s).each { |k, v| merged[k] = v }
+          else
+            merged.merge!(self.class.parse_key_value_pairs([entry], separator: '='))
+          end
+        end
+        merged
+      end
+
+      def build_apigw_headers(domain, body_raw)
+        defaults = {
+          'accept' => 'application/json',
+          'host' => domain,
+          'user-agent' => 'veltrunode-mock-event/1.0',
+          'x-forwarded-for' => '127.0.0.1',
+          'x-forwarded-port' => '443',
+          'x-forwarded-proto' => 'https'
+        }
+        defaults['content-type'] = 'application/json' unless body_raw.nil? || body_raw.empty?
+
+        custom = parse_optional_pairs(@params['headers'] || @params['header'], separator: ':')
+        custom.each { |k, v| defaults[k.downcase] = v }
+        defaults
+      end
+
+      def build_scheduler_trigger_event
+        sched_name = non_empty_param('schedule_name', fallback_key: 'schedule', default: nil) ||
+                     non_empty_param('rule', default: 'example-schedule')
+        sched_group = non_empty_param('schedule_group', default: 'default')
+        source = non_empty_param('source', default: 'aws.scheduler')
+        detail_type = non_empty_param('detail_type', default: 'Scheduled Event')
+        detail = parse_scheduler_detail(@params.key?('detail') ? @params['detail'] : @params['payload'])
+        resource_arn = if source == 'aws.events'
+                         "arn:aws:events:#{region}:#{account_id}:rule/#{sched_name}"
+                       else
+                         "arn:aws:scheduler:#{region}:#{account_id}:schedule/#{sched_group}/#{sched_name}"
+                       end
+
+        {
+          'version' => '0',
+          'id' => SecureRandom.uuid,
+          'detail-type' => detail_type,
+          'source' => source,
+          'account' => account_id,
+          'time' => event_time.iso8601,
+          'region' => region,
+          'resources' => [resource_arn],
+          'detail' => detail
+        }
+      end
+
+      def parse_scheduler_detail(raw)
+        return {} if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+        return raw if raw.is_a?(Hash) || raw.is_a?(Array)
+
+        JSON.parse(raw.to_s)
+      rescue JSON::ParserError => e
+        raise ArgumentError, "Invalid JSON for --detail: #{e.message}"
+      end
+
+      def parse_optional_pairs(raw, separator: '=')
+        return {} if raw.nil? || (raw.respond_to?(:empty?) && raw.empty?)
+
+        self.class.parse_key_value_pairs(raw, separator: separator)
+      end
+
+      def truthy?(val)
+        return true if val == true
+
+        %w[true 1 yes on].include?(val.to_s.strip.downcase)
       end
 
       def non_empty_param(key, fallback_key: nil, default: nil)
