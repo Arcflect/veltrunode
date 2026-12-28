@@ -51,7 +51,7 @@ CloudFormation Change Set を作成せずに、現在 AWS にデプロイされ�
 ローカルPC上（コンテナ環境等）でLambda関数を疑似的に実行し、動作テストやデバッグを行います。
 
 - **オプション**:
-  - `--event <file>`: モックイベントのJSONファイルパス（未指定時は空のオブジェクト `{}`）
+  - `--event <file|->`: モックイベントのJSONファイルパス、または `-` で標準入力（`veltrunode mock event` からのパイプ等）から読み込み（未指定時は空のオブジェクト `{}`）
   - `--format <text|json>`: 出力形式（デフォルト: `text`）
   - `--file <path>`: カスタム `Veltrunodefile` のパス
 - **模擬されるランタイム環境変数**:
@@ -380,6 +380,48 @@ api_gateway:
     header: veltrunode-cost-estimate
     path: cost-report.md
 ```
+
+### `veltrunode mock event <service>`
+`veltrunode invoke local` やローカルユニットテストで利用できる、AWS 標準形式のモックイベント JSON を生成・カスタマイズして標準出力または指定ファイルへ出力します。`Veltrunodefile` が存在しないディレクトリでも単体で実行可能です。
+
+```bash
+# Amazon S3 ObjectCreated:Put イベントを標準出力へ生成し、そのまま invoke local へパイプ実行
+veltrunode mock event s3:put --bucket my-uploads --key 2026/report.csv --size 4096 \
+  | veltrunode invoke local processor --event -
+
+# Amazon SQS バッチ受信イベント（FIFO キュー対応）をファイルへ保存
+veltrunode mock event sqs:receive --queue orders.fifo --body '{"orderId":101}' \
+  --attr traceId=abc-123 --output events/sqs-order.json
+
+# Amazon API Gateway HTTP API (Payload Format Version 2.0) リクエストイベントを生成
+veltrunode mock event apigw:v2 --method POST --path '/v1/orders?env=prod' \
+  --header 'X-Api-Key: secret' --body '{"sku":"A-01"}'
+
+# Amazon EventBridge Scheduler トリガーイベントを生成
+veltrunode mock event scheduler:trigger --schedule-name nightly-billing \
+  --detail '{"dryRun":false}' --output events/nightly.json
+
+# 対応サービスとカスタマイズ可能パラメータの一覧を表示
+veltrunode mock event --list
+```
+
+- **対応サービス (`<service>`)**:
+  - `s3:put`（エイリアス: `s3`, `s3:object-created`, `s3:putobject`）: Amazon S3 `ObjectCreated:Put` イベント通知（`eventVersion: "2.1"`、`s3.object.key` は AWS 仕様通りに URL エンコード）
+  - `sqs:receive`（エイリアス: `sqs`, `sqs:message`）: Amazon SQS Lambda イベントソースマッピングペイロード（`md5OfBody` 自動計算、`.fifo` キューでの FIFO 属性自動付与）
+  - `apigw:v2`（エイリアス: `apigw`, `apigw:http`, `http-api`）: Amazon API Gateway HTTP API Payload Format 2.0 リクエストイベント（パス内クエリ自動分離、ヘッダー小文字正規化、Base64 ボディエンコード対応）
+  - `scheduler:trigger`（エイリアス: `scheduler`, `eventbridge`, `eventbridge:schedule`）: Amazon EventBridge Scheduler / Scheduled Event ペイロード（`source: "aws.events"` 指定時は EventBridge Rule ARN 形式を自動出力）
+- **主なカスタマイズオプション**:
+  - **S3 (`s3:put`)**: `--bucket <name>`, `--key <key>`, `--size <bytes>`, `--etag <hex>`, `--event-name <name>`, `--records <num>`
+  - **SQS (`sqs:receive`)**: `--queue <name>`（エイリアス: `--queue-name`）, `--body <str>`（エイリアス: `--message`）, `--message-id <id>`, `--message-group-id <id>`, `--deduplication-id <id>`, `--attr <k=v>`（複数指定可）, `--records <num>`
+  - **API Gateway (`apigw:v2`)**: `--method <verb>`（エイリアス: `--http-method`）, `--path <path>`, `--route-key <key>`, `--query <k=v>`（複数指定可）, `--path-param <k=v>`（複数指定可）, `--header <k:v>`（複数指定可）, `--body <str>`, `--base64`, `--stage <stage>`, `--api-id <id>`, `--host <domain>`
+  - **EventBridge Scheduler (`scheduler:trigger`)**: `--schedule-name <name>`（エイリアス: `--schedule`）, `--schedule-group <group>`, `--source <src>`, `--detail-type <type>`, `--detail <json>`（エイリアス: `--payload`）
+  - **共通・出力オプション**:
+    - `--param <k=v>`（複数指定可）: サービス横断の汎用パラメータ上書き
+    - `--region <region>` / `--account-id <12digits>` / `--time <iso8601>`: リージョン・アカウント ID・タイムスタンプの上書き
+    - `--output <path>` / `-o <path>`: 生成したイベント JSON をファイルへ保存（親ディレクトリを自動作成）
+    - `--compact`（エイリアス: `--minify`）: 1 行のコンパクト JSON として出力
+    - `--list`: 対応サービス・エイリアス・パラメータ一覧を表示
+    - `--format <text|json>`: デフォルト（`text`）は純粋な AWS イベント JSON を標準出力。`json` 指定時は共通 JSON エンベロープ（`data.service`, `data.event`, `data.metadata`, `data.output_path`）で出力
 
 ### `veltrunode completion <bash|zsh|fish>`
 各シェル（Bash / Zsh / Fish）向けのタブ補完スクリプトを標準出力へ生成します。サブコマンド（`build`, `deploy`, `plan`, `efs`, `layer`, `local efs`, `tune`, `bench arch` 等）やコマンド固有オプションの補完に加え、`veltrunode __complete`（エイリアス: `veltrunode completion candidates`）を通じて現在の `Veltrunodefile` から解析した関数名・ステージ名・Layer 名・EFS マウント名・スケジュール名・スタック名をリアルタイムに動的補完します。
