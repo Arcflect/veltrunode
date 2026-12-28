@@ -59,7 +59,12 @@ module Veltrunode
           oidc_environments: [],
           oidc_tags: [],
           oidc_thumbprints: [],
-          oidc_create_provider: true
+          oidc_create_provider: true,
+          mock_attrs: [],
+          mock_queries: [],
+          mock_path_params: [],
+          mock_headers: [],
+          mock_params: []
         }
         @current_command = nil
       end
@@ -152,6 +157,8 @@ module Veltrunode
           execute_completion
         elsif match_command?('cost estimate') || match_command?('cost diff') || match_command?('cost')
           execute_cost_estimate
+        elsif match_command?('mock event') || match_command?('mock')
+          execute_mock_event
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -246,11 +253,13 @@ module Veltrunode
         if (idx = @argv.index('--count'))
           if (val = @argv[idx + 1])
             @options[:count] = val
+            @options[:count_explicit] = true
             @argv.delete_at(idx + 1)
           end
           @argv.delete_at(idx)
         elsif (idx = @argv.find_index { |arg| arg.start_with?('--count=') })
           @options[:count] = @argv[idx].split('=', 2)[1]
+          @options[:count_explicit] = true
           @argv.delete_at(idx)
         end
 
@@ -513,15 +522,17 @@ module Veltrunode
           end
         end
 
-        # --host オプションの抽出 (Dev Server)
+        # --host オプションの抽出 (Dev Server / Mock Event)
         if (idx = @argv.index('--host'))
           if (val = @argv[idx + 1])
             @options[:host] = val
+            @options[:host_explicit] = true
             @argv.delete_at(idx + 1)
           end
           @argv.delete_at(idx)
         elsif (idx = @argv.find_index { |arg| arg.start_with?('--host=') })
           @options[:host] = @argv[idx].split('=', 2)[1]
+          @options[:host_explicit] = true
           @argv.delete_at(idx)
         end
 
@@ -563,6 +574,7 @@ module Veltrunode
         parse_efs_cost_options!
         parse_graviton_options!
         parse_cost_estimate_options!
+        parse_mock_event_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -1168,15 +1180,23 @@ module Veltrunode
         event_file = @options[:event]
         return {} if event_file.nil? || event_file.strip.empty?
 
+        if event_file.strip == '-'
+          content = $stdin.read.to_s
+          return {} if content.strip.empty?
+
+          return parse_event_json(content, 'stdin')
+        end
+
         resolved_file = File.expand_path(event_file, source_dir)
         return handle_error("Event file not found: #{event_file}", EXIT_INVALID_INPUT) unless File.exist?(resolved_file)
 
-        content = File.read(resolved_file)
-        begin
-          JSON.parse(content)
-        rescue JSON::ParserError => e
-          handle_error("Invalid JSON in event file '#{event_file}': #{e.message}", EXIT_INVALID_INPUT)
-        end
+        parse_event_json(File.read(resolved_file), "event file '#{event_file}'")
+      end
+
+      def parse_event_json(content, source_label)
+        JSON.parse(content)
+      rescue JSON::ParserError => e
+        handle_error("Invalid JSON in #{source_label}: #{e.message}", EXIT_INVALID_INPUT)
       end
 
       def output_invoke_local_success(result)
@@ -3080,6 +3100,140 @@ module Veltrunode
         end
       end
 
+      def parse_mock_event_options!
+        parse_mock_event_single_options!
+        extract_multi_option('--attr', :mock_attrs)
+        extract_multi_option('--query', :mock_queries)
+        extract_multi_option('--path-param', :mock_path_params)
+        extract_multi_option('--header', :mock_headers)
+        extract_multi_option('--param', :mock_params)
+
+        if @argv.include?('--base64')
+          @options[:mock_base64] = true
+          @argv.delete('--base64')
+        end
+        if @argv.include?('--compact') || @argv.include?('--minify')
+          @options[:mock_compact] = true
+          @argv.delete('--compact')
+          @argv.delete('--minify')
+        end
+        return unless @argv.include?('--list')
+
+        @options[:mock_list] = true
+        @argv.delete('--list')
+      end
+
+      def parse_mock_event_single_options!
+        extract_single_option('--key', :mock_key)
+        extract_single_option('--size', :mock_size)
+        extract_single_option('--etag', :mock_etag)
+        extract_single_option('--event-name', :mock_event_name)
+        extract_single_option('--queue', :mock_queue, aliases: ['--queue-name'])
+        extract_single_option('--body', :mock_body, aliases: ['--message'])
+        extract_single_option('--message-id', :mock_message_id)
+        extract_single_option('--message-group-id', :mock_message_group_id)
+        extract_single_option('--deduplication-id', :mock_deduplication_id)
+        extract_single_option('--method', :mock_method, aliases: ['--http-method'])
+        extract_single_option('--path', :mock_path)
+        extract_single_option('--route-key', :mock_route_key)
+        extract_single_option('--api-id', :mock_api_id)
+        extract_single_option('--schedule-name', :mock_schedule_name, aliases: ['--schedule'])
+        extract_single_option('--schedule-group', :mock_schedule_group)
+        extract_single_option('--source', :mock_source)
+        extract_single_option('--detail-type', :mock_detail_type)
+        extract_single_option('--detail', :mock_detail)
+        extract_single_option('--account-id', :mock_account_id)
+        extract_single_option('--time', :mock_time)
+        extract_single_option('--records', :mock_records)
+      end
+
+      def execute_mock_event
+        @current_command = 'mock event'
+        service_arg = @argv.first
+
+        return output_mock_event_list if @options[:mock_list] || service_arg == 'list'
+
+        if service_arg.nil? || service_arg.strip.empty?
+          supported = Veltrunode::Local::MockEventGenerator.supported_services.join(', ')
+          return handle_error(
+            "Mock event service is required (supported: #{supported}). " \
+            'Example: `veltrunode mock event s3:put --bucket my-bucket`.',
+            EXIT_INVALID_INPUT
+          )
+        end
+
+        result = Veltrunode::Local::MockEventGenerator.generate(service_arg, **build_mock_event_opts)
+        compact = @options[:mock_compact] || false
+        output_path = @options[:output].to_s.strip
+        output_path = nil if output_path.empty?
+
+        result.write(output_path, compact: compact) if output_path
+
+        if @options[:format] == :json
+          payload = result.to_h
+          payload['output_path'] = output_path if output_path
+          output_json_success(payload)
+        elsif output_path
+          $stdout.puts "Mock event (#{result.service}) written to: #{output_path}"
+        else
+          $stdout.print(result.to_json_string(compact: compact))
+        end
+        EXIT_SUCCESS
+      rescue ArgumentError, Veltrunode::Error => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def build_mock_event_opts
+        {
+          bucket: @options[:bucket],
+          key: @options[:mock_key],
+          size: @options[:mock_size],
+          etag: @options[:mock_etag],
+          event_name: @options[:mock_event_name],
+          queue: @options[:mock_queue],
+          body: @options[:mock_body],
+          message_id: @options[:mock_message_id],
+          message_group_id: @options[:mock_message_group_id],
+          deduplication_id: @options[:mock_deduplication_id],
+          attributes: @options[:mock_attrs],
+          method: @options[:mock_method],
+          path: @options[:mock_path],
+          route_key: @options[:mock_route_key],
+          query: @options[:mock_queries],
+          path_params: @options[:mock_path_params],
+          headers: @options[:mock_headers],
+          base64: @options[:mock_base64],
+          stage: @options[:stage],
+          api_id: @options[:mock_api_id],
+          host: @options[:host_explicit] ? @options[:host] : nil,
+          schedule_name: @options[:mock_schedule_name],
+          schedule_group: @options[:mock_schedule_group],
+          source: @options[:mock_source],
+          detail_type: @options[:mock_detail_type],
+          detail: @options[:mock_detail] || @options[:tune_payload],
+          region: @options[:region],
+          account_id: @options[:mock_account_id],
+          time: @options[:mock_time],
+          records: @options[:mock_records] || (@options[:count_explicit] ? @options[:count] : nil),
+          params: @options[:mock_params]
+        }.compact
+      end
+
+      def output_mock_event_list
+        catalog = Veltrunode::Local::MockEventGenerator.service_catalog
+        if @options[:format] == :json
+          output_json_success({ 'services' => catalog })
+        else
+          $stdout.puts 'Supported Mock Event Services:'
+          catalog.each do |entry|
+            $stdout.puts "  #{entry['service'].ljust(20)} #{entry['description']}"
+            $stdout.puts "    Aliases:    #{entry['aliases'].join(', ')}"
+            $stdout.puts "    Parameters: #{entry['parameters'].join(', ')}"
+          end
+        end
+        EXIT_SUCCESS
+      end
+
       def execute_completion
         @current_command = 'completion'
         shell_arg = @argv.first
@@ -3947,6 +4101,19 @@ module Veltrunode
             --use-pricing-api        Query AWS Pricing API (with static fallback) for cost estimate
             --include-free-tier      Deduct AWS Lambda Always-Free Tier credit in cost estimate
             --markdown               Output PR-ready Markdown cost diff report for cost estimate
+            --key <key>              S3 object key for mock event s3:put (default: uploads/sample.json)
+            --queue <name>           SQS queue name for mock event sqs:receive (default: example-queue)
+            --method <verb>          HTTP method for mock event apigw:v2 (default: GET)
+            --path <path>            HTTP request path for mock event apigw:v2 (default: /items)
+            --header <k:v>           HTTP header for mock event apigw:v2 (repeatable)
+            --query <k=v>            Query string parameter for mock event apigw:v2 (repeatable)
+            --body <str>             Request / message body for mock event (apigw:v2, sqs:receive)
+            --schedule-name <name>   Schedule / rule name for mock event scheduler:trigger
+            --detail <json>          JSON detail payload for mock event scheduler:trigger
+            --param <k=v>            Generic parameter override for mock event (repeatable)
+            --records <num>          Number of Records entries to generate for s3:put / sqs:receive
+            --compact                Emit compact single-line JSON for mock event
+            --list                   List supported mock event services and parameters
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -3991,6 +4158,7 @@ module Veltrunode
             tune NAME                  # Run AWS Lambda Power Tuning and recommend optimal memory for Veltrunodefile
             bench arch NAME            # Benchmark identical function on x86_64 vs Graviton (arm64) & estimate savings
             cost estimate              # Estimate monthly AWS cost & output PR Markdown cost diff report (FinOps)
+            mock event SERVICE         # Generate mock AWS Lambda event JSON (s3:put, sqs:receive, apigw:v2, scheduler:trigger)
             completion SHELL           # Generate shell completion script (bash, zsh, fish)
         HELP
 
@@ -4051,6 +4219,8 @@ module Veltrunode
               description: 'Benchmark identical function on x86_64 vs Graviton (arm64) & estimate savings' },
             { name: 'cost estimate',
               description: 'Estimate monthly AWS cost & output PR Markdown cost diff report (FinOps)' },
+            { name: 'mock event SERVICE',
+              description: 'Generate mock AWS Lambda event JSON (s3:put, sqs:receive, apigw:v2, scheduler:trigger)' },
             { name: 'completion SHELL',
               description: 'Generate shell completion script (bash, zsh, fish)' }
           ]
