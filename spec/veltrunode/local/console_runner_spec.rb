@@ -154,8 +154,7 @@ RSpec.describe Veltrunode::Local::ConsoleRunner do
         launcher = lambda do |session, shell_name, prompt|
           captured[:shell] = shell_name
           captured[:prompt] = prompt
-          captured[:workspace_eval] = IRB::WorkSpace.new(session.session_binding).evaluate(
-            nil,
+          captured[:workspace_eval] = IRB::WorkSpace.new(session.session_binding).binding.eval(
             '[Event.is_a?(Hash), Context.function_name, Context.get_remaining_time_in_millis > 0]'
           )
           captured[:masked_env] = session.env
