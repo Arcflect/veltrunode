@@ -423,6 +423,51 @@ veltrunode mock event --list
     - `--list`: 対応サービス・エイリアス・パラメータ一覧を表示
     - `--format <text|json>`: デフォルト（`text`）は純粋な AWS イベント JSON を標準出力。`json` 指定時は共通 JSON エンベロープ（`data.service`, `data.event`, `data.metadata`, `data.output_path`）で出力
 
+### `veltrunode console [function]`（エイリアス: `veltrunode repl [function]`）
+`Veltrunodefile` で定義された Lambda 関数の環境変数（`.env` / `.env.<stage>` / EFS ローカルマッピング含む）、プロジェクトの Gem・Bundler レイヤー（`vendor/bundle`・ビルド済み Ruby Layer）、および関数コード・モデルクラス（`lib/`・`app/models/`・`models/`）をロードした対話型 Ruby シェル（IRB / Pry）を起動します。セッション内ではモックイベントオブジェクト（`event` / `Event`）およびモックコンテキストオブジェクト（`context` / `Context`）が自動提供され、ハンドラーやモデルを対話的に即座にデバッグできます。
+
+```bash
+# 単一関数アプリまたはアプリ全体モードで IRB セッションを起動
+veltrunode console
+
+# 特定関数の環境変数とハンドラーをロードして IRB を起動
+veltrunode console orders --stage staging
+
+# 初期モックイベント（s3:put / sqs:receive / apigw:v2 / scheduler:trigger）を自動注入して起動
+veltrunode console orders --mock-event s3:put
+
+# Pry で起動（Pry 未導入環境では自動で IRB へフォールバック）
+veltrunode console orders --pry
+
+# ワンライナー評価モード（CI や非対話デバッグで関数呼び出しや ENV 確認を実行）
+veltrunode console orders --mock-event apigw:v2 -e 'invoke'
+```
+
+- **引数**:
+  - `function`（任意）: ロード対象の関数論理名。省略時は単一関数アプリならその関数を自動選択し、複数関数アプリではアプリ全体モード（共通環境変数・全レイヤー・全関数ロード）で起動します。
+- **オプション**:
+  - `--shell <irb|pry|auto>`: 使用する対話型シェル（デフォルト: `irb`）。`pry` 指定時に `pry` gem が未導入の場合は警告を表示して IRB へフォールバックします
+  - `--irb` / `--pry`: シェル選択ショートハンド
+  - `--eval <code>` / `-e <code>`: 対話シェルを起動せず、同一コンソールコンテキスト（`ENV`・ロード済みコード・`Event`・`Context`）上で Ruby 式を評価して結果を出力・終了
+  - `--event <file>`: 初期 `event` / `Event` オブジェクトへ読み込むイベント JSON ファイルパス
+  - `--mock-event <service>`: `veltrunode mock event` と連携し、指定サービス（`s3:put`, `sqs:receive`, `apigw:v2`, `scheduler:trigger`）の標準モックイベントを初期 `Event` に自動生成
+  - `--env-file <path>`: 追加で読み込む `.env` ファイル（複数指定可）
+  - `--efs-dir <path>`: EFS ローカルマッピングのベースディレクトリ上書き（デフォルト: `.veltrunode/efs`）
+  - `--require <path>` / `-r <path>`: コンソール起動時に追加でロードする Ruby ファイル（複数指定可）
+  - `--no-bundler`: プロジェクト `Gemfile` に対する Bundler セットアップをスキップ
+  - `--no-load`: プロジェクトおよび関数ハンドラーの Ruby ファイル自動ロードをスキップ
+  - `--region <region>` / `--stage <stage>` / `--file <path>` / `--format <text|json>`: 共通オプション
+- **コンソール内で利用できるオブジェクト・ヘルパー**:
+  - `event` / `Event`: 現在のモック Lambda イベント（Hash 互換。`event.mock!('apigw:v2', method: 'POST', path: '/orders')` で差し替え可能）
+  - `context` / `Context`: 現在のモック `LambdaContext`（`function_name`, `memory_limit_in_mb`, `aws_request_id`, `get_remaining_time_in_millis` 等）
+  - `invoke(ev = event, ctx = context)`（エイリアス: `call`）: ロード済みの対象関数ハンドラーを直接呼び出して結果を返却
+  - `mock_event(service, **opts)` / `mock_event!(service, **opts)`: 標準 AWS モックイベントを生成（`!` 付きは現在の `event` を上書き）
+  - `env(reveal: false)`: コンソールへ展開された環境変数一覧を表示（デフォルトでシークレット値は `[FILTERED]` にマスク）
+  - `reload!`: `.env` ファイルとプロジェクト／関数 Ruby ソースコードを再読み込み
+  - `select_function(:name)`: 複数関数アプリでアクティブな対象関数・`ENV`・`Context` を動的切替
+  - `reset_context!`: `aws_request_id` と残り実行時間をリフレッシュ
+  - `help`: コンソール内ヘルパー一覧を表示
+
 ### `veltrunode completion <bash|zsh|fish>`
 各シェル（Bash / Zsh / Fish）向けのタブ補完スクリプトを標準出力へ生成します。サブコマンド（`build`, `deploy`, `plan`, `efs`, `layer`, `local efs`, `tune`, `bench arch` 等）やコマンド固有オプションの補完に加え、`veltrunode __complete`（エイリアス: `veltrunode completion candidates`）を通じて現在の `Veltrunodefile` から解析した関数名・ステージ名・Layer 名・EFS マウント名・スケジュール名・スタック名をリアルタイムに動的補完します。
 
