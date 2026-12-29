@@ -618,7 +618,7 @@ module Veltrunode
           RETURN: "=> %s\n"
         }
         IRB.conf[:PROMPT_MODE] = :VELTRUNODE
-        workspace = IRB::WorkSpace.new(session)
+        workspace = IRB::WorkSpace.new(session.session_binding)
         irb = IRB::Irb.new(workspace)
         IRB.conf[:MAIN_CONTEXT] = irb.context
         catch(:IRB_EXIT) { irb.eval_input }
