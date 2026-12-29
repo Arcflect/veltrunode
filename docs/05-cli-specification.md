@@ -468,6 +468,43 @@ veltrunode console orders --mock-event apigw:v2 -e 'invoke'
   - `reset_context!`: `aws_request_id` と残り実行時間をリフレッシュ
   - `help`: コンソール内ヘルパー一覧を表示
 
+### `veltrunode scaffold [DIR]`
+ユースケース別のベストプラクティスに基づいたディレクトリ構成・サンプルハンドラー・`Veltrunodefile`・`Gemfile`・サンプルイベント JSON・動作確認用 RSpec テストスイート・GitHub Actions CI ワークフローを対話的またはワンライナーで一括生成します。
+
+```bash
+# 対話モードでテンプレート・アプリ名・リージョン・アーキテクチャを選択して生成
+veltrunode scaffold
+
+# HTTP API (API Gateway v2) プロジェクト雛形を生成
+veltrunode scaffold my-api --template=api --name my-api --arch arm64
+
+# SQS 部分バッチ失敗 + EventBridge Scheduler ワーカー雛形を生成
+veltrunode scaffold my-worker --template=worker --region ap-northeast-1
+
+# EFS 機械学習推論・大容量データ処理ワークロード雛形を生成
+veltrunode scaffold my-ml-app --template=efs-heavy
+
+# 利用可能なテンプレート一覧を表示
+veltrunode scaffold --list-templates
+```
+
+- **引数**:
+  - `DIR`（任意）: プロジェクト雛形の出力先ディレクトリ（省略時は対話モードで入力、非対話モード時はカレントディレクトリ `.`）
+- **対応テンプレート (`--template` / `-t`)**:
+  - `api`（エイリアス: `http`, `http-api`, `apigw`）: API Gateway HTTP API (v2) 構成（CORS、`GET /health`, `GET /items`, `POST /items`, `GET /items/{id}`、レスポンスビルダー、サンプルイベント、`spec/functions/*_spec.rb`、`spec/scaffold_smoke_spec.rb`）
+  - `worker`（エイリアス: `sqs`, `eventbridge`, `async`, `queue`）: SQS 部分バッチ失敗（`ReportBatchItemFailures`）ワーカー + EventBridge Scheduler 定期ジョブ構成（アラーム、ジョブプロセッサ、サンプルイベント、部分失敗検証 RSpec 同梱）
+  - `efs-heavy`（エイリアス: `efs`, `ml`, `data`）: EFS マウント（ライフサイクル IA 移行・アラーム・POSIX UID/GID 検証・3,008 MB メモリ・2,048 MB エフェメラルストレージ）を用いた機械学習推論・大容量データ同期構成（アトミック書き込みストレージヘルパー、推論＆同期ハンドラー、RSpec 同梱）
+- **オプション**:
+  - `--template <name>` / `-t <name>`: 生成するテンプレート名（`api` | `worker` | `efs-heavy`）
+  - `--name <app_name>`（エイリアス: `--app-name`）: `Veltrunode.application` に設定するアプリケーション名
+  - `--arch <arm64|x86_64>`（エイリアス: `--architecture`）: ターゲット CPU アーキテクチャ（デフォルト: `arm64`）
+  - `--ruby-version <3.2|3.3|3.4>`: Ruby ランタイムバージョン（デフォルト: `3.3`）
+  - `--dir <path>`: 出力先ディレクトリの明示指定
+  - `--interactive` / `--no-interactive`: 対話プロンプトの強制有効化／無効化（`--template` 未指定かつ TTY 時は自動で対話起動、`--yes` / `--format json` 時は自動スキップ）
+  - `--force`（エイリアス: `--overwrite`）: 既存ファイルが存在する場合に上書き許可（デフォルトは既存ファイルをスキップ保護）
+  - `--list-templates`（または `veltrunode scaffold list`）: 利用可能なテンプレートとエイリアス一覧を表示
+  - `--region <region>` / `--format <text|json>` / `--yes`: 共通オプション
+
 ### `veltrunode completion <bash|zsh|fish>`
 各シェル（Bash / Zsh / Fish）向けのタブ補完スクリプトを標準出力へ生成します。サブコマンド（`build`, `deploy`, `plan`, `efs`, `layer`, `local efs`, `tune`, `bench arch` 等）やコマンド固有オプションの補完に加え、`veltrunode __complete`（エイリアス: `veltrunode completion candidates`）を通じて現在の `Veltrunodefile` から解析した関数名・ステージ名・Layer 名・EFS マウント名・スケジュール名・スタック名をリアルタイムに動的補完します。
 
