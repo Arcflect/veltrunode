@@ -64,7 +64,8 @@ module Veltrunode
           mock_queries: [],
           mock_path_params: [],
           mock_headers: [],
-          mock_params: []
+          mock_params: [],
+          console_requires: []
         }
         @current_command = nil
       end
@@ -159,6 +160,8 @@ module Veltrunode
           execute_cost_estimate
         elsif match_command?('mock event') || match_command?('mock')
           execute_mock_event
+        elsif match_command?('console') || match_command?('repl')
+          execute_console
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -575,6 +578,7 @@ module Veltrunode
         parse_graviton_options!
         parse_cost_estimate_options!
         parse_mock_event_options!
+        parse_console_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -3234,6 +3238,76 @@ module Veltrunode
         EXIT_SUCCESS
       end
 
+      def parse_console_options!
+        extract_single_option('--shell', :console_shell)
+        extract_single_option('--eval', :console_eval, aliases: ['-e'])
+        extract_single_option('--mock-event', :console_mock_event)
+        extract_multi_option('--require', :console_requires)
+        extract_multi_option('-r', :console_requires)
+
+        if @argv.include?('--irb')
+          @options[:console_shell] = 'irb'
+          @argv.delete('--irb')
+        end
+        if @argv.include?('--pry')
+          @options[:console_shell] = 'pry'
+          @argv.delete('--pry')
+        end
+        if @argv.include?('--no-bundler')
+          @options[:console_no_bundler] = true
+          @argv.delete('--no-bundler')
+        end
+        return unless @argv.include?('--no-load')
+
+        @options[:console_no_load] = true
+        @argv.delete('--no-load')
+      end
+
+      def execute_console
+        @current_command = 'console'
+        function_name = @argv.first
+        application = load_application!
+
+        source_dir = @options[:file] ? File.dirname(File.expand_path(@options[:file])) : Dir.pwd
+        source_dir = Dir.pwd if source_dir.empty? || source_dir == '.'
+
+        result = Veltrunode::Local::ConsoleRunner.start(
+          application,
+          function_name: function_name,
+          source_dir: source_dir,
+          stage: @options[:stage],
+          region: @options[:region],
+          shell: @options[:console_shell] || 'irb',
+          env_files: @options[:env_files],
+          efs_dir: @options[:efs_dir],
+          event_file: @options[:event],
+          mock_event: @options[:console_mock_event],
+          require_paths: @options[:console_requires],
+          load_bundler: !@options[:console_no_bundler],
+          load_code: !@options[:console_no_load],
+          eval_code: @options[:console_eval],
+          quiet: @options[:format] == :json
+        )
+
+        output_console_result(result)
+        EXIT_SUCCESS
+      rescue ArgumentError, Veltrunode::Error => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def output_console_result(result)
+        if @options[:format] == :json
+          output_json_success(result.to_h)
+        elsif @options[:console_eval]
+          val = result.eval_result
+          if val.is_a?(Hash) || val.is_a?(Array)
+            $stdout.puts JSON.pretty_generate(val)
+          else
+            $stdout.puts val.inspect
+          end
+        end
+      end
+
       def execute_completion
         @current_command = 'completion'
         shell_arg = @argv.first
@@ -4114,6 +4188,13 @@ module Veltrunode
             --records <num>          Number of Records entries to generate for s3:put / sqs:receive
             --compact                Emit compact single-line JSON for mock event
             --list                   List supported mock event services and parameters
+            --shell <irb|pry>        Interactive Ruby shell for console (default: irb)
+            --irb / --pry            Shorthand to select IRB or Pry for console
+            --eval, -e <code>        Evaluate a Ruby expression inside console context and exit
+            --mock-event <service>   Pre-populate console Event object using mock event generator
+            --require, -r <path>     Additional Ruby file to load in console (repeatable)
+            --no-bundler             Skip Bundler setup in console
+            --no-load                Skip automatic project/handler Ruby file loading in console
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -4159,6 +4240,7 @@ module Veltrunode
             bench arch NAME            # Benchmark identical function on x86_64 vs Graviton (arm64) & estimate savings
             cost estimate              # Estimate monthly AWS cost & output PR Markdown cost diff report (FinOps)
             mock event SERVICE         # Generate mock AWS Lambda event JSON (s3:put, sqs:receive, apigw:v2, scheduler:trigger)
+            console [FUNCTION]         # Start interactive Ruby shell (IRB/Pry) with ENV, Bundler/Layers, and Event/Context
             completion SHELL           # Generate shell completion script (bash, zsh, fish)
         HELP
 
@@ -4221,6 +4303,8 @@ module Veltrunode
               description: 'Estimate monthly AWS cost & output PR Markdown cost diff report (FinOps)' },
             { name: 'mock event SERVICE',
               description: 'Generate mock AWS Lambda event JSON (s3:put, sqs:receive, apigw:v2, scheduler:trigger)' },
+            { name: 'console [FUNCTION]',
+              description: 'Start interactive Ruby shell (IRB/Pry) with ENV, Bundler/Layers, and Event/Context' },
             { name: 'completion SHELL',
               description: 'Generate shell completion script (bash, zsh, fish)' }
           ]
