@@ -37,6 +37,7 @@ module Veltrunode
         'compare' => 'Compare x86_64 vs Graviton (arm64) architecture',
         'cost' => 'Estimate monthly AWS cost and generate FinOps PR diff reports',
         'mock' => 'Generate mock AWS Lambda event JSON for local testing',
+        'console' => 'Start interactive Ruby shell (IRB/Pry) with ENV and Event/Context',
         'completion' => 'Generate shell completion script (bash, zsh, fish)'
       }.freeze
 
@@ -164,6 +165,8 @@ module Veltrunode
                            --base64 --api-id --host --schedule-name --schedule --schedule-group
                            --source --detail-type --detail --payload --account-id --time --records
                            --count --param --compact --minify --list --output -o],
+        'console' => %w[--shell --irb --pry --eval -e --event --mock-event --env-file --efs-dir
+                        --require -r --no-bundler --no-load],
         'completion' => %w[]
       }.freeze
 
@@ -188,7 +191,8 @@ module Veltrunode
         'tune' => 'functions',
         'bench arch' => 'functions',
         'graviton' => 'functions',
-        'compare arch' => 'functions'
+        'compare arch' => 'functions',
+        'console' => 'functions'
       }.freeze
 
       # 値を取るオプション一覧（位置引数カウント時に値トークンをスキップするため）
@@ -208,7 +212,7 @@ module Veltrunode
         --message --message-id --message-group-id --deduplication-id --attr --method
         --http-method --path --route-key --query --path-param --header --api-id
         --schedule-name --schedule --schedule-group --source --detail-type --detail
-        --account-id --time --records --param
+        --account-id --time --records --param --shell --eval -e --mock-event --require -r
       ].freeze
 
       OPTION_VALUES = {
@@ -224,10 +228,13 @@ module Veltrunode
         '--period' => %w[1h 24h 7d],
         '--pricing-source' => %w[static api auto],
         '--method' => %w[GET POST PUT PATCH DELETE HEAD OPTIONS],
-        '--http-method' => %w[GET POST PUT PATCH DELETE HEAD OPTIONS]
+        '--http-method' => %w[GET POST PUT PATCH DELETE HEAD OPTIONS],
+        '--shell' => %w[irb pry auto],
+        '--mock-event' => %w[s3:put sqs:receive apigw:v2 scheduler:trigger]
       }.freeze
 
-      FILE_OPTIONS = %w[--file --event --guardrails --template --output -o --env-file --usage-file --baseline].freeze
+      FILE_OPTIONS = %w[--file --event --guardrails --template --output -o --env-file
+                        --usage-file --baseline --require -r].freeze
       DIR_OPTIONS = %w[--efs-dir].freeze
 
       INSTALL_INSTRUCTIONS = {
