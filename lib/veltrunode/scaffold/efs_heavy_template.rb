@@ -69,7 +69,7 @@ module Veltrunode
             end
 
             function :inference do
-              handler 'functions/inference.handler'
+              handler 'functions/inference.predict'
               memory 3008
               timeout 120
               ephemeral_storage 2048
@@ -82,7 +82,7 @@ module Veltrunode
             end
 
             function :dataset_loader do
-              handler 'functions/dataset_loader.handler'
+              handler 'functions/dataset_loader.sync_dataset'
               memory 1024
               timeout 300
               ephemeral_storage 2048
@@ -183,7 +183,7 @@ module Veltrunode
             end
           end
 
-          def handler(event:, context:)
+          def predict(event:, context:)
             InferenceHandler.call(event: event, context: context)
           end
         RUBY
@@ -217,7 +217,7 @@ module Veltrunode
             end
           end
 
-          def handler(event:, context:)
+          def sync_dataset(event:, context:)
             DatasetLoaderHandler.call(event: event, context: context)
           end
         RUBY

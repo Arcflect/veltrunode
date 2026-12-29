@@ -59,7 +59,7 @@ module Veltrunode
             end
 
             function :queue_worker do
-              handler 'functions/queue_worker.handler'
+              handler 'functions/queue_worker.process_queue'
               memory 512
               timeout 60
               env QUEUE_NAME: '#{@app_name}-tasks', LOG_LEVEL: 'info'
@@ -70,7 +70,7 @@ module Veltrunode
             end
 
             function :scheduled_job do
-              handler 'functions/scheduled_job.handler'
+              handler 'functions/scheduled_job.run_schedule'
               memory 256
               timeout 120
               env LOG_LEVEL: 'info'
@@ -135,7 +135,7 @@ module Veltrunode
             end
           end
 
-          def handler(event:, context:)
+          def process_queue(event:, context:)
             QueueWorker.call(event: event, context: context)
           end
         RUBY
@@ -158,7 +158,7 @@ module Veltrunode
             end
           end
 
-          def handler(event:, context:)
+          def run_schedule(event:, context:)
             ScheduledJob.call(event: event, context: context)
           end
         RUBY

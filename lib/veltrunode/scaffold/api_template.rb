@@ -70,14 +70,14 @@ module Veltrunode
             end
 
             function :health do
-              handler 'functions/health.handler'
+              handler 'functions/health.health_check'
               memory 256
               timeout 10
               env APP_SERVICE_NAME: '#{@app_name}'
             end
 
             function :items_api do
-              handler 'functions/items_api.handler'
+              handler 'functions/items_api.items_handler'
               memory 512
               timeout 30
               env APP_SERVICE_NAME: '#{@app_name}', LOG_LEVEL: 'info'
@@ -130,12 +130,20 @@ module Veltrunode
 
           require_relative '../lib/response_builder'
 
-          def handler(event:, context:) # rubocop:disable Lint/UnusedMethodArgument
-            ApiSupport::ResponseBuilder.ok(
-              'status' => 'ok',
-              'service' => ENV.fetch('APP_SERVICE_NAME', '#{@app_name}'),
-              'stage' => ENV.fetch('STAGE', 'dev')
-            )
+          module HealthHandler
+            module_function
+
+            def call(event: {}, context: nil) # rubocop:disable Lint/UnusedMethodArgument
+              ApiSupport::ResponseBuilder.ok(
+                'status' => 'ok',
+                'service' => ENV.fetch('APP_SERVICE_NAME', '#{@app_name}'),
+                'stage' => ENV.fetch('STAGE', 'dev')
+              )
+            end
+          end
+
+          def health_check(event:, context:)
+            HealthHandler.call(event: event, context: context)
           end
         RUBY
       end
@@ -190,7 +198,7 @@ module Veltrunode
             end
           end
 
-          def handler(event:, context:)
+          def items_handler(event:, context:)
             ItemsApi.call(event: event, context: context)
           end
         RUBY
@@ -234,9 +242,9 @@ module Veltrunode
           require 'spec_helper'
           require_relative '../../functions/health'
 
-          RSpec.describe 'health function' do
+          RSpec.describe HealthHandler do
             it 'returns HTTP 200 with ok status payload' do
-              res = handler(event: {}, context: {})
+              res = health_check(event: {}, context: {})
               expect(res['statusCode']).to eq(200)
               body = JSON.parse(res['body'])
               expect(body['status']).to eq('ok')
