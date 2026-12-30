@@ -4,6 +4,7 @@ require 'json'
 require_relative 'build'
 require_relative 'compiler'
 require_relative 'generator'
+require_relative 'scaffold'
 require_relative 'runner'
 require_relative 'local'
 require_relative 'dev'
@@ -162,6 +163,8 @@ module Veltrunode
           execute_mock_event
         elsif match_command?('console') || match_command?('repl')
           execute_console
+        elsif match_command?('scaffold')
+          execute_scaffold
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -579,6 +582,7 @@ module Veltrunode
         parse_cost_estimate_options!
         parse_mock_event_options!
         parse_console_options!
+        parse_scaffold_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -2888,7 +2892,7 @@ module Veltrunode
       def parse_compliance_options!
         extract_single_option('--standard', :compliance_standard, aliases: ['--framework'])
         extract_single_option('--report-format', :report_format)
-        extract_single_option('--template', :template_path)
+        extract_single_option('--template', :template_path, aliases: ['-t'])
       end
 
       def parse_local_efs_options!
@@ -3306,6 +3310,130 @@ module Veltrunode
             $stdout.puts val.inspect
           end
         end
+      end
+
+      def parse_scaffold_options!
+        extract_single_option('--name', :scaffold_app_name, aliases: ['--app-name'])
+        extract_single_option('--arch', :scaffold_arch, aliases: ['--architecture'])
+        extract_single_option('--ruby-version', :scaffold_ruby_version)
+        extract_single_option('--dir', :scaffold_dir)
+
+        if @argv.include?('--interactive')
+          @options[:scaffold_interactive] = true
+          @argv.delete('--interactive')
+        end
+        if @argv.include?('--no-interactive')
+          @options[:scaffold_interactive] = false
+          @argv.delete('--no-interactive')
+        end
+        if @argv.include?('--force') || @argv.include?('--overwrite')
+          @options[:scaffold_force] = true
+          @argv.delete('--force')
+          @argv.delete('--overwrite')
+        end
+        return unless @argv.include?('--list-templates')
+
+        @options[:scaffold_list] = true
+        @argv.delete('--list-templates')
+      end
+
+      def execute_scaffold
+        @current_command = 'scaffold'
+        return output_scaffold_templates if @options[:scaffold_list] || @argv.first == 'list'
+
+        template_arg = @options[:template_path]
+        target_dir = @options[:scaffold_dir] || @argv.first
+        scaffold_opts = resolve_scaffold_options(template_arg, target_dir)
+
+        result = Veltrunode::Scaffold::Generator.run(
+          scaffold_opts[:target_dir],
+          template: scaffold_opts[:template],
+          app_name: scaffold_opts[:app_name],
+          region: scaffold_opts[:region],
+          architecture: scaffold_opts[:architecture],
+          ruby_version: scaffold_opts[:ruby_version],
+          force: @options[:scaffold_force] || false
+        )
+
+        output_scaffold_result(result)
+        EXIT_SUCCESS
+      rescue ArgumentError, Veltrunode::Error => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def resolve_scaffold_options(template_arg, target_dir)
+        defaults = {
+          template: template_arg,
+          target_dir: target_dir,
+          app_name: @options[:scaffold_app_name],
+          region: @options[:region],
+          architecture: @options[:scaffold_arch],
+          ruby_version: @options[:scaffold_ruby_version]
+        }
+
+        if should_prompt_scaffold?(template_arg)
+          prompter = Veltrunode::Scaffold::Prompter.new(input: $stdin, output: $stdout)
+          return prompter.prompt(catalog: Veltrunode::Scaffold.template_catalog, defaults: defaults)
+        end
+
+        if template_arg.nil? || template_arg.to_s.strip.empty?
+          supported = Veltrunode::Scaffold.supported_templates.join(', ')
+          raise ArgumentError,
+                "Template is required (supported: #{supported}). " \
+                'Use --template=<name> or run interactively in a TTY.'
+        end
+
+        defaults[:target_dir] = '.' if defaults[:target_dir].nil? || defaults[:target_dir].to_s.strip.empty?
+        defaults
+      end
+
+      def should_prompt_scaffold?(template_arg)
+        return false if @options[:scaffold_interactive] == false
+        return false if @options[:yes] || @options[:format] == :json
+        return true if @options[:scaffold_interactive] == true
+
+        (template_arg.nil? || template_arg.to_s.strip.empty?) && $stdin.respond_to?(:tty?) && $stdin.tty?
+      end
+
+      def output_scaffold_templates
+        catalog = Veltrunode::Scaffold.template_catalog
+        if @options[:format] == :json
+          output_json_success({ 'templates' => catalog })
+        else
+          $stdout.puts 'Available Veltrunode Scaffold Templates:'
+          catalog.each do |entry|
+            $stdout.puts "  #{entry['name'].ljust(12)} #{entry['description']}"
+            $stdout.puts "    Aliases: #{entry['aliases'].join(', ')}"
+          end
+        end
+        EXIT_SUCCESS
+      end
+
+      def output_scaffold_result(result)
+        if @options[:format] == :json
+          output_json_success(result.to_h)
+          return
+        end
+
+        $stdout.puts "Scaffolded '#{result.template}' project '#{result.app_name}' in #{result.target_dir}"
+        $stdout.puts "  Region: #{result.region} | Architecture: #{result.architecture} | Ruby: #{result.ruby_version}"
+        unless result.created_files.empty?
+          $stdout.puts "Created files (#{result.created_files.size}):"
+          result.created_files.each { |f| $stdout.puts "  + #{f}" }
+        end
+        unless result.overwritten_files.empty?
+          $stdout.puts "Overwritten files (#{result.overwritten_files.size}):"
+          result.overwritten_files.each { |f| $stdout.puts "  ~ #{f}" }
+        end
+        unless result.skipped_files.empty?
+          $stdout.puts "Skipped files (#{result.skipped_files.size}, use --force to overwrite):"
+          result.skipped_files.each { |f| $stdout.puts "  - #{f}" }
+        end
+        return if result.next_steps.empty?
+
+        $stdout.puts ''
+        $stdout.puts 'Next steps:'
+        result.next_steps.each { |step| $stdout.puts "  #{step}" }
       end
 
       def execute_completion
@@ -4195,6 +4323,14 @@ module Veltrunode
             --require, -r <path>     Additional Ruby file to load in console (repeatable)
             --no-bundler             Skip Bundler setup in console
             --no-load                Skip automatic project/handler Ruby file loading in console
+            --template, -t <name>    Scaffold template (api|worker|efs-heavy) or compliance template path
+            --name <app_name>        Application name for veltrunode scaffold
+            --arch <arm64|x86_64>    Target CPU architecture for veltrunode scaffold (default: arm64)
+            --ruby-version <ver>     Ruby runtime version for veltrunode scaffold (3.2|3.3|3.4)
+            --interactive            Force interactive prompt mode for veltrunode scaffold
+            --no-interactive         Disable interactive prompt mode for veltrunode scaffold
+            --force                  Overwrite existing files in veltrunode scaffold
+            --list-templates         List available project templates for veltrunode scaffold
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -4241,6 +4377,7 @@ module Veltrunode
             cost estimate              # Estimate monthly AWS cost & output PR Markdown cost diff report (FinOps)
             mock event SERVICE         # Generate mock AWS Lambda event JSON (s3:put, sqs:receive, apigw:v2, scheduler:trigger)
             console [FUNCTION]         # Start interactive Ruby shell (IRB/Pry) with ENV, Bundler/Layers, and Event/Context
+            scaffold [DIR]             # Interactively generate use-case project scaffold (api, worker, efs-heavy)
             completion SHELL           # Generate shell completion script (bash, zsh, fish)
         HELP
 
@@ -4305,6 +4442,8 @@ module Veltrunode
               description: 'Generate mock AWS Lambda event JSON (s3:put, sqs:receive, apigw:v2, scheduler:trigger)' },
             { name: 'console [FUNCTION]',
               description: 'Start interactive Ruby shell (IRB/Pry) with ENV, Bundler/Layers, and Event/Context' },
+            { name: 'scaffold [DIR]',
+              description: 'Interactively generate use-case project scaffold (api, worker, efs-heavy)' },
             { name: 'completion SHELL',
               description: 'Generate shell completion script (bash, zsh, fish)' }
           ]
