@@ -5,6 +5,7 @@ require_relative 'build'
 require_relative 'compiler'
 require_relative 'generator'
 require_relative 'scaffold'
+require_relative 'lsp'
 require_relative 'runner'
 require_relative 'local'
 require_relative 'dev'
@@ -165,6 +166,8 @@ module Veltrunode
           execute_console
         elsif match_command?('scaffold')
           execute_scaffold
+        elsif match_command?('lsp') || match_command?('language-server')
+          execute_lsp
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -583,6 +586,7 @@ module Veltrunode
         parse_mock_event_options!
         parse_console_options!
         parse_scaffold_options!
+        parse_lsp_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -3436,6 +3440,23 @@ module Veltrunode
         result.next_steps.each { |step| $stdout.puts "  #{step}" }
       end
 
+      def parse_lsp_options!
+        extract_single_option('--log-file', :lsp_log_file)
+        return unless @argv.include?('--stdio')
+
+        @options[:lsp_stdio] = true
+        @argv.delete('--stdio')
+      end
+
+      def execute_lsp
+        @current_command = 'lsp'
+        Veltrunode::LSP.start(
+          input: $stdin,
+          output: $stdout,
+          log_file: @options[:lsp_log_file]
+        )
+      end
+
       def execute_completion
         @current_command = 'completion'
         shell_arg = @argv.first
@@ -4331,6 +4352,8 @@ module Veltrunode
             --no-interactive         Disable interactive prompt mode for veltrunode scaffold
             --force                  Overwrite existing files in veltrunode scaffold
             --list-templates         List available project templates for veltrunode scaffold
+            --stdio                  Use stdio transport for veltrunode lsp (default)
+            --log-file <path>        Write JSON-RPC debug log to file for veltrunode lsp
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -4378,6 +4401,7 @@ module Veltrunode
             mock event SERVICE         # Generate mock AWS Lambda event JSON (s3:put, sqs:receive, apigw:v2, scheduler:trigger)
             console [FUNCTION]         # Start interactive Ruby shell (IRB/Pry) with ENV, Bundler/Layers, and Event/Context
             scaffold [DIR]             # Interactively generate use-case project scaffold (api, worker, efs-heavy)
+            lsp                        # Start Language Server Protocol (LSP) server over stdio for Veltrunodefile
             completion SHELL           # Generate shell completion script (bash, zsh, fish)
         HELP
 
@@ -4444,6 +4468,8 @@ module Veltrunode
               description: 'Start interactive Ruby shell (IRB/Pry) with ENV, Bundler/Layers, and Event/Context' },
             { name: 'scaffold [DIR]',
               description: 'Interactively generate use-case project scaffold (api, worker, efs-heavy)' },
+            { name: 'lsp',
+              description: 'Start Language Server Protocol (LSP) server over stdio for Veltrunodefile' },
             { name: 'completion SHELL',
               description: 'Generate shell completion script (bash, zsh, fish)' }
           ]
