@@ -303,11 +303,14 @@ module Veltrunode
 
       def extract_search_tokens(evidence, summary)
         tokens = []
-        %w[method_name reference target layer mount function schedule stack name].each do |key|
+        %w[
+          method_name referenced_layer referenced_mount referenced_function
+          reference target layer mount function schedule stack name
+        ].each do |key|
           val = evidence[key].to_s.strip
           tokens << val unless val.empty?
         end
-        summary.scan(/'([a-zA-Z0-9_:-]+)'/).each { |m| tokens << m[0] }
+        summary.scan(/'([a-zA-Z0-9_:-]+)'/).reverse_each { |m| tokens << m[0] }
         tokens.uniq
       end
 
