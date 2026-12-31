@@ -468,6 +468,36 @@ veltrunode console orders --mock-event apigw:v2 -e 'invoke'
   - `reset_context!`: `aws_request_id` と残り実行時間をリフレッシュ
   - `help`: コンソール内ヘルパー一覧を表示
 
+### `veltrunode scan [SBOM_PATH]`
+`veltrunode build` で生成された SBOM（`build/sbom.cdx.json` 等の CycloneDX 1.5 または SPDX 2.3 JSON）を **Trivy**、**Grype**、または **OSV**（`osv-scanner` CLI / ネイティブ OSV.dev API）でスキャンし、脆弱性のある Gem（CVE ID、深刻度、CVSS スコア、インストール済みバージョン、修正バージョン）を一覧表示します。閾値以上（デフォルト: `HIGH` 以上 = Critical / High）の脆弱性が検出された場合は診断コード `VLT-BUILD-SBOM-VULN` とともに終了コード `8`（`EXIT_POLICY_VIOLATION`）で終了し、CI パイプラインでのデプロイを自動抑止します。
+
+```bash
+# デフォルトの build/sbom.cdx.json を利用可能なスキャナーで自動スキャン
+veltrunode scan
+
+# Trivy を指定し、Critical 検出時のみ CI 失敗にする
+veltrunode scan --sbom build/sbom.cdx.json --scanner trivy --fail-on critical
+
+# Grype で未修正の脆弱性を除外して JSON 出力
+veltrunode scan build/sbom.cdx.json --scanner grype --ignore-unfixed --format json
+
+# 外部バイナリなしで OSV.dev API へ照会し、Markdown レポートをファイル出力
+veltrunode scan --scanner osv --osv-api --output build/security-scan.md
+```
+
+- **引数**:
+  - `SBOM_PATH`（任意）: スキャン対象の SBOM JSON ファイルパス（省略時は `--sbom` → `build/sbom.cdx.json` → `build/sbom.spdx.json` の順に自動探索）
+- **オプション**:
+  - `--sbom <path>`: スキャン対象の SBOM ファイルパス（CycloneDX / SPDX JSON）
+  - `--scanner <auto|trivy|grype|osv>`: 使用する脆弱性スキャナー（デフォルト: `auto` = `trivy` → `grype` → `osv` の順で自動選択）
+  - `--fail-on <critical|high|medium|low|none>`: 終了コード `8`（`EXIT_POLICY_VIOLATION`）を返す最小深刻度閾値（デフォルト: `high` = Critical / High で失敗、`none` で常に終了コード `0`）
+  - `--severity <critical|high|medium|low|none>`: レポートに表示する最小深刻度フィルタ（デフォルト: `low`）
+  - `--ignore-unfixed`: 修正バージョンが公開されていない脆弱性を除外
+  - `--offline`: ネットワーク・DB 更新なしのオフラインモードで実行
+  - `--osv-api`: `osv-scanner` CLI を使わず OSV.dev REST API を直接照会
+  - `--markdown` / `--report-format <text|markdown|json>` / `--output <path>` / `-o <path>`: レポート形式およびファイル保存先指定
+  - `--format <text|json>`: 共通 JSON スキーマ出力
+
 ### `veltrunode completion <bash|zsh|fish>`
 各シェル（Bash / Zsh / Fish）向けのタブ補完スクリプトを標準出力へ生成します。サブコマンド（`build`, `deploy`, `plan`, `efs`, `layer`, `local efs`, `tune`, `bench arch` 等）やコマンド固有オプションの補完に加え、`veltrunode __complete`（エイリアス: `veltrunode completion candidates`）を通じて現在の `Veltrunodefile` から解析した関数名・ステージ名・Layer 名・EFS マウント名・スケジュール名・スタック名をリアルタイムに動的補完します。
 
