@@ -10,6 +10,7 @@ require_relative 'dev'
 require_relative 'aws'
 require_relative 'iam'
 require_relative 'compliance'
+require_relative 'security'
 require_relative 'deploy'
 require_relative 'destroy'
 require_relative 'cli/json_formatter'
@@ -162,6 +163,8 @@ module Veltrunode
           execute_mock_event
         elsif match_command?('console') || match_command?('repl')
           execute_console
+        elsif match_command?('scan')
+          execute_scan
         else
           handle_unknown_command(@argv.join(' '))
         end
@@ -579,6 +582,7 @@ module Veltrunode
         parse_cost_estimate_options!
         parse_mock_event_options!
         parse_console_options!
+        parse_scan_options!
 
         # ヘルプフラグの抽出
         if @argv.include?('--help') || @argv.include?('-h') || @argv.include?('help')
@@ -3308,6 +3312,74 @@ module Veltrunode
         end
       end
 
+      def parse_scan_options!
+        extract_single_option('--sbom', :scan_sbom_path)
+        extract_single_option('--scanner', :scan_scanner)
+        extract_single_option('--fail-on', :scan_fail_on)
+        extract_single_option('--severity', :scan_min_severity)
+
+        if @argv.include?('--ignore-unfixed')
+          @options[:scan_ignore_unfixed] = true
+          @argv.delete('--ignore-unfixed')
+        end
+        if @argv.include?('--offline')
+          @options[:scan_offline] = true
+          @argv.delete('--offline')
+        end
+        return unless @argv.include?('--osv-api')
+
+        @options[:scan_prefer_osv_api] = true
+        @argv.delete('--osv-api')
+      end
+
+      def execute_scan
+        @current_command = 'scan'
+        sbom_path = @options[:scan_sbom_path] || @argv.first
+        source_dir = @options[:file] ? File.dirname(File.expand_path(@options[:file])) : Dir.pwd
+        source_dir = Dir.pwd if source_dir.empty? || source_dir == '.'
+
+        report = Veltrunode::Security::SbomScanner.scan(
+          sbom_path: sbom_path,
+          source_dir: source_dir,
+          scanner: @options[:scan_scanner] || 'auto',
+          fail_on: @options[:scan_fail_on] || 'HIGH',
+          min_severity: @options[:scan_min_severity] || 'LOW',
+          ignore_unfixed: @options[:scan_ignore_unfixed] || false,
+          offline: @options[:scan_offline] || false,
+          prefer_osv_api: @options[:scan_prefer_osv_api] || false
+        )
+
+        output_path = @options[:output].to_s.strip
+        output_path = nil if output_path.empty?
+        if output_path
+          Veltrunode::Security::SbomScanner.write_report(report, output_path, format: @options[:report_format])
+        end
+
+        output_scan_report(report, output_path)
+        report.exit_code
+      rescue ArgumentError, Veltrunode::Error => e
+        handle_error(e.message, EXIT_INVALID_INPUT)
+      end
+
+      def output_scan_report(report, output_path)
+        if @options[:format] == :json
+          payload = report.to_h
+          payload['output_path'] = output_path if output_path
+          if report.passed?
+            output_json_success(payload, report.diagnostics)
+          else
+            msg = "Vulnerability scan failed: #{report.blocking_count} blocking vulnerability(ies) " \
+                  "at or above #{report.fail_on}."
+            output_json_error(msg, report.exit_code, report.diagnostics, data: payload)
+          end
+        elsif @options[:cost_markdown] || @options[:report_format].to_s.downcase == 'markdown'
+          $stdout.print(Veltrunode::Security::SbomScanner.format_markdown(report))
+        else
+          $stdout.print(Veltrunode::Security::SbomScanner.format_text(report))
+          $stdout.puts "Scan report written to: #{output_path}" if output_path
+        end
+      end
+
       def execute_completion
         @current_command = 'completion'
         shell_arg = @argv.first
@@ -4195,6 +4267,13 @@ module Veltrunode
             --require, -r <path>     Additional Ruby file to load in console (repeatable)
             --no-bundler             Skip Bundler setup in console
             --no-load                Skip automatic project/handler Ruby file loading in console
+            --sbom <path>            Path to SBOM JSON (CycloneDX/SPDX) for veltrunode scan
+            --scanner <tool>         Vulnerability scanner for scan (auto|trivy|grype|osv, default: auto)
+            --fail-on <severity>     Exit code 8 threshold for scan (critical|high|medium|low|none, default: high)
+            --severity <level>       Minimum severity to display in scan report (default: low)
+            --ignore-unfixed         Exclude vulnerabilities without a published fixed version in scan
+            --offline                Run Trivy/OSV scan in offline mode without network DB updates
+            --osv-api                Query OSV.dev REST API directly for veltrunode scan
             --no-color               Disable ANSI colored output for diff
             --context <num>          Number of context lines in unified diff (default: 3)
             --port, -p <num>         Port number for local dev server (default: 3000)
@@ -4241,6 +4320,7 @@ module Veltrunode
             cost estimate              # Estimate monthly AWS cost & output PR Markdown cost diff report (FinOps)
             mock event SERVICE         # Generate mock AWS Lambda event JSON (s3:put, sqs:receive, apigw:v2, scheduler:trigger)
             console [FUNCTION]         # Start interactive Ruby shell (IRB/Pry) with ENV, Bundler/Layers, and Event/Context
+            scan [SBOM_PATH]           # Scan generated SBOM (CycloneDX/SPDX) for CVEs using Trivy, Grype, or OSV
             completion SHELL           # Generate shell completion script (bash, zsh, fish)
         HELP
 
@@ -4305,6 +4385,8 @@ module Veltrunode
               description: 'Generate mock AWS Lambda event JSON (s3:put, sqs:receive, apigw:v2, scheduler:trigger)' },
             { name: 'console [FUNCTION]',
               description: 'Start interactive Ruby shell (IRB/Pry) with ENV, Bundler/Layers, and Event/Context' },
+            { name: 'scan [SBOM_PATH]',
+              description: 'Scan generated SBOM (CycloneDX/SPDX) for CVEs using Trivy, Grype, or OSV' },
             { name: 'completion SHELL',
               description: 'Generate shell completion script (bash, zsh, fish)' }
           ]

@@ -38,6 +38,7 @@ module Veltrunode
         'cost' => 'Estimate monthly AWS cost and generate FinOps PR diff reports',
         'mock' => 'Generate mock AWS Lambda event JSON for local testing',
         'console' => 'Start interactive Ruby shell (IRB/Pry) with ENV and Event/Context',
+        'scan' => 'Scan SBOM (CycloneDX/SPDX) for CVE vulnerabilities via Trivy, Grype, or OSV',
         'completion' => 'Generate shell completion script (bash, zsh, fish)'
       }.freeze
 
@@ -167,6 +168,8 @@ module Veltrunode
                            --count --param --compact --minify --list --output -o],
         'console' => %w[--shell --irb --pry --eval -e --event --mock-event --env-file --efs-dir
                         --require -r --no-bundler --no-load],
+        'scan' => %w[--sbom --scanner --fail-on --severity --ignore-unfixed --offline --osv-api
+                     --markdown --report-format --output -o],
         'completion' => %w[]
       }.freeze
 
@@ -213,6 +216,7 @@ module Veltrunode
         --http-method --path --route-key --query --path-param --header --api-id
         --schedule-name --schedule --schedule-group --source --detail-type --detail
         --account-id --time --records --param --shell --eval -e --mock-event --require -r
+        --sbom --scanner --fail-on --severity
       ].freeze
 
       OPTION_VALUES = {
@@ -230,11 +234,14 @@ module Veltrunode
         '--method' => %w[GET POST PUT PATCH DELETE HEAD OPTIONS],
         '--http-method' => %w[GET POST PUT PATCH DELETE HEAD OPTIONS],
         '--shell' => %w[irb pry auto],
-        '--mock-event' => %w[s3:put sqs:receive apigw:v2 scheduler:trigger]
+        '--mock-event' => %w[s3:put sqs:receive apigw:v2 scheduler:trigger],
+        '--scanner' => %w[auto trivy grype osv],
+        '--fail-on' => %w[critical high medium low none],
+        '--severity' => %w[critical high medium low none]
       }.freeze
 
       FILE_OPTIONS = %w[--file --event --guardrails --template --output -o --env-file
-                        --usage-file --baseline --require -r].freeze
+                        --usage-file --baseline --require -r --sbom].freeze
       DIR_OPTIONS = %w[--efs-dir].freeze
 
       INSTALL_INSTRUCTIONS = {
