@@ -505,6 +505,21 @@ veltrunode scaffold --list-templates
   - `--list-templates`（または `veltrunode scaffold list`）: 利用可能なテンプレートとエイリアス一覧を表示
   - `--region <region>` / `--format <text|json>` / `--yes`: 共通オプション
 
+### `veltrunode lsp`（エイリアス: `veltrunode language-server`）
+`Veltrunodefile` 向けの Language Server Protocol (LSP 3.17) サーバーを標準入出力（stdio JSON-RPC 2.0）で起動します。Neovim、IntelliJ（LSP4IJ）、Helix、Zed、VS Code 等のエディタから接続し、リアルタイム構文・バリデーション診断（`textDocument/diagnostic` / `publishDiagnostics`）、コンテキスト別 DSL キーワード＆参照名補完（`textDocument/completion`）、Markdown ホバー解説（`textDocument/hover`）、定義ジャンプ（`textDocument/definition`）、アウトライン表示（`textDocument/documentSymbol`）を提供します。
+
+```bash
+# エディタ LSP クライアントから stdio で起動
+veltrunode lsp --stdio
+
+# デバッグ用に JSON-RPC トレースログをファイルへ記録しながら起動
+veltrunode lsp --stdio --log-file /tmp/veltrunode-lsp.log
+```
+
+- **オプション**:
+  - `--stdio`: 標準入出力トランスポートを使用（デフォルト。エディタクライアントとの互換用フラグ）
+  - `--log-file <path>`: JSON-RPC 送受信トレースログの出力先ファイルパス（標準出力はプロトコル通信専用のため、デバッグログはファイルへ分離出力されます）
+
 ### `veltrunode completion <bash|zsh|fish>`
 各シェル（Bash / Zsh / Fish）向けのタブ補完スクリプトを標準出力へ生成します。サブコマンド（`build`, `deploy`, `plan`, `efs`, `layer`, `local efs`, `tune`, `bench arch` 等）やコマンド固有オプションの補完に加え、`veltrunode __complete`（エイリアス: `veltrunode completion candidates`）を通じて現在の `Veltrunodefile` から解析した関数名・ステージ名・Layer 名・EFS マウント名・スケジュール名・スタック名をリアルタイムに動的補完します。
 

@@ -39,6 +39,7 @@ module Veltrunode
         'mock' => 'Generate mock AWS Lambda event JSON for local testing',
         'console' => 'Start interactive Ruby shell (IRB/Pry) with ENV and Event/Context',
         'scaffold' => 'Interactively generate use-case project scaffold (api, worker, efs-heavy)',
+        'lsp' => 'Start Language Server Protocol (LSP) server over stdio for Veltrunodefile',
         'completion' => 'Generate shell completion script (bash, zsh, fish)'
       }.freeze
 
@@ -170,6 +171,7 @@ module Veltrunode
                         --require -r --no-bundler --no-load],
         'scaffold' => %w[--template -t --name --app-name --arch --architecture --ruby-version
                          --dir --interactive --no-interactive --force --overwrite --list-templates],
+        'lsp' => %w[--stdio --log-file],
         'completion' => %w[]
       }.freeze
 
@@ -216,7 +218,7 @@ module Veltrunode
         --http-method --path --route-key --query --path-param --header --api-id
         --schedule-name --schedule --schedule-group --source --detail-type --detail
         --account-id --time --records --param --shell --eval -e --mock-event --require -r
-        -t --name --app-name --arch --architecture --ruby-version --dir
+        -t --name --app-name --arch --architecture --ruby-version --dir --log-file
       ].freeze
 
       OPTION_VALUES = {
@@ -242,7 +244,7 @@ module Veltrunode
       }.freeze
 
       FILE_OPTIONS = %w[--file --event --guardrails --template --output -o --env-file
-                        --usage-file --baseline --require -r].freeze
+                        --usage-file --baseline --require -r --log-file].freeze
       DIR_OPTIONS = %w[--efs-dir --dir].freeze
 
       INSTALL_INSTRUCTIONS = {
