@@ -38,6 +38,8 @@ module Veltrunode
         'cost' => 'Estimate monthly AWS cost and generate FinOps PR diff reports',
         'mock' => 'Generate mock AWS Lambda event JSON for local testing',
         'console' => 'Start interactive Ruby shell (IRB/Pry) with ENV and Event/Context',
+        'scaffold' => 'Interactively generate use-case project scaffold (api, worker, efs-heavy)',
+        'lsp' => 'Start Language Server Protocol (LSP) server over stdio for Veltrunodefile',
         'scan' => 'Scan SBOM (CycloneDX/SPDX) for CVE vulnerabilities via Trivy, Grype, or OSV',
         'completion' => 'Generate shell completion script (bash, zsh, fish)'
       }.freeze
@@ -168,6 +170,9 @@ module Veltrunode
                            --count --param --compact --minify --list --output -o],
         'console' => %w[--shell --irb --pry --eval -e --event --mock-event --env-file --efs-dir
                         --require -r --no-bundler --no-load],
+        'scaffold' => %w[--template -t --name --app-name --arch --architecture --ruby-version
+                         --dir --interactive --no-interactive --force --overwrite --list-templates],
+        'lsp' => %w[--stdio --log-file],
         'scan' => %w[--sbom --scanner --fail-on --severity --ignore-unfixed --offline --osv-api
                      --markdown --report-format --output -o],
         'completion' => %w[]
@@ -216,6 +221,7 @@ module Veltrunode
         --http-method --path --route-key --query --path-param --header --api-id
         --schedule-name --schedule --schedule-group --source --detail-type --detail
         --account-id --time --records --param --shell --eval -e --mock-event --require -r
+        -t --name --app-name --arch --architecture --ruby-version --dir --log-file
         --sbom --scanner --fail-on --severity
       ].freeze
 
@@ -235,14 +241,18 @@ module Veltrunode
         '--http-method' => %w[GET POST PUT PATCH DELETE HEAD OPTIONS],
         '--shell' => %w[irb pry auto],
         '--mock-event' => %w[s3:put sqs:receive apigw:v2 scheduler:trigger],
+        '-t' => %w[api worker efs-heavy],
+        '--arch' => %w[arm64 x86_64],
+        '--architecture' => %w[arm64 x86_64],
+        '--ruby-version' => %w[3.2 3.3 3.4],
         '--scanner' => %w[auto trivy grype osv],
         '--fail-on' => %w[critical high medium low none],
         '--severity' => %w[critical high medium low none]
       }.freeze
 
       FILE_OPTIONS = %w[--file --event --guardrails --template --output -o --env-file
-                        --usage-file --baseline --require -r --sbom].freeze
-      DIR_OPTIONS = %w[--efs-dir].freeze
+                        --usage-file --baseline --require -r --log-file --sbom].freeze
+      DIR_OPTIONS = %w[--efs-dir --dir].freeze
 
       INSTALL_INSTRUCTIONS = {
         'bash' => 'eval "$(veltrunode completion bash)" # Add to ~/.bashrc',

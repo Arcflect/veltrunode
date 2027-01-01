@@ -926,6 +926,40 @@ end
 
 > 従来のホスト環境変数読み取り `env("VAR_NAME", secret: true)`（`SecretValue`）は引き続き互換サポートされており、生の機密値がテンプレートへ埋め込まれるのを防ぎます。
 
+## Language Server Protocol (LSP) によるエディタ支援
+
+VS Code 以外の任意のエディタ（Neovim、IntelliJ IDEA / RubyMine (LSP4IJ)、Helix、Zed、Emacs 等）で `Veltrunodefile` を編集する際にリアルタイム診断・入力補完・ホバー解説・定義ジャンプを利用できるよう、標準 stdio JSON-RPC 2.0 対応の LSP 3.17 サーバー（`veltrunode lsp`）を内蔵しています。
+
+### サポートする LSP 機能
+
+| LSP メソッド | 機能概要 |
+| :--- | :--- |
+| **`textDocument/diagnostic`** / **`textDocument/publishDiagnostics`** | 編集中の `Veltrunodefile` に対し、Ruby 構文エラー（`VLT-DSL-SYNTAX`）・不明な DSL メソッド（`VLT-DSL-001`）・未解決リソース参照（`VLT-REF-*`）・循環依存（`VLT-GRAPH-*`）および `Veltrunode::Validation::Engine` の全診断をリアルタイム通知 |
+| **`textDocument/completion`** | ブロックのスコープ（`application` / `function` / `layer` / `efs_mount` / `schedule` / `http_api` / `hooks` 等）に応じた DSL キーワード・スニペット補完、列挙値補完（`:arm64` / `:x86_64`, ランタイム等）、および定義済みリソース参照（`attach_layer :...`, `mount :...`, `target :...`, `to: :...`, `depends_on: :...`）の動的補完 |
+| **`textDocument/hover`** | DSL キーワードのシグネチャ・説明・コード例、および参照シンボル（`:runtime_gems`, `:workspace`, `:convert` 等）の定義行・定義ブロック抜粋を Markdown 形式で表示 |
+| **`textDocument/definition`** | `attach_layer`・`mount`・`target`・`to:`・`depends_on:` 等のシンボル参照から対応する定義行へ即座に定義ジャンプ |
+| **`textDocument/documentSymbol`** | `application` / `function` / `layer` / `efs_mount` / `schedule` / `http_api` / `rest_api` / `stack` のアウトライン・パンくずリスト表示 |
+
+### 主なエディタでの設定例
+
+#### Neovim (`nvim-lspconfig` / Lua)
+```lua
+vim.api.nvim_create_autocmd({ 'BufRead', 'BufNewFile' }, {
+  pattern = 'Veltrunodefile',
+  callback = function()
+    vim.lsp.start({
+      name = 'veltrunode-lsp',
+      cmd = { 'veltrunode', 'lsp', '--stdio' },
+      root_dir = vim.fs.dirname(vim.fs.find({ 'Veltrunodefile', '.git' }, { upward = true })[1]),
+    })
+  end,
+})
+```
+
+#### IntelliJ IDEA / RubyMine (`LSP4IJ` プラグイン)
+- **Server Command**: `veltrunode lsp --stdio`
+- **File Name Pattern**: `Veltrunodefile`
+
 ## エスケープハッチ (Escape Hatch)
 
 初期フェーズ以降に、管理された `cloudformation_patch` 機能が導入される予定です（設計方針の詳細は [ADR-0003](adr/0003-cloudformation-patch-escape-hatch.md) を参照）。これは、既存の論理リソースをターゲットにし、スキーマ検証およびセキュリティポリシー検証を通過する必要があります。テンプレート全体の任意の置き換えはサポートされません。
