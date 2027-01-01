@@ -514,5 +514,19 @@ veltrunode oidc setup --provider github --repo owner/repo --pull-request --read-
   - 出力フォーマットは標準的な **CycloneDX 1.5**（または **SPDX 2.3**）JSON 形式をサポートします。
   - 構成表には、すべての Gem の完全な依存関係ツリー（Dependency Tree）、解決済みバージョン、パッケージURL（PURL: `pkg:gem/<name>@<version>`）、および解決されたライセンス情報が含まれます。
   - 生成された SBOM ファイルのパスは、ビルドマニフェスト（`manifest.json` の `sbom` / `sbom_path`）に記録され、監査やセキュリティスキャナー（Trivy, Grype, Snyk 等）との連携が可能です。
+- **SBOM 脆弱性スキャンと CI ゲート (`veltrunode scan`)**:
+  - ビルド時に生成された `build/sbom.cdx.json`（CycloneDX 1.5）または `sbom.spdx.json`（SPDX 2.3）を対象に、`veltrunode scan` コマンドで **Trivy**、**Grype**、または **OSV**（`osv-scanner` CLI または外部バイナリ不要のネイティブ OSV.dev REST API）へ渡して既知の CVE 脆弱性を検出・一覧表示します。
+  - 出力には **CVE ID**、**深刻度（CRITICAL / HIGH / MEDIUM / LOW）**、**CVSS スコア**、**対象 Gem / インストール済みバージョン**、**修正バージョン（Fixed Version）** が含まれ、Markdown / JSON レポートファイルへの出力（`--output`）にも対応します。
+  - デフォルトで `--fail-on high` が有効になっており、**Critical または High** の脆弱性が検出された場合は診断コード `VLT-BUILD-SBOM-VULN` を発行し、CLI が終了コード `8`（`EXIT_POLICY_VIOLATION`）で終了して CI パイプラインのデプロイを自動ブロックします。
+  ```bash
+  # build/sbom.cdx.json を自動検出して利用可能なスキャナー (Trivy -> Grype -> OSV) でスキャン
+  veltrunode scan
+
+  # Trivy を明示指定し、Critical / High 検出時に終了コード 8 で停止
+  veltrunode scan --sbom build/sbom.cdx.json --scanner trivy --fail-on high
+
+  # 外部バイナリ不要の OSV.dev API でスキャンし、Markdown レポートを保存
+  veltrunode scan --scanner osv --osv-api --ignore-unfixed --output build/vuln-report.md
+  ```
 - セキュリティ報告に関しては、[SECURITY.md](../SECURITY.md) に規定されている手順に従います。
 - 依存関係と GitHub Actions の更新は、[.github/dependabot.yml](../.github/dependabot.yml) を用いて自動化します。

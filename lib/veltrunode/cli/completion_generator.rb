@@ -40,6 +40,7 @@ module Veltrunode
         'console' => 'Start interactive Ruby shell (IRB/Pry) with ENV and Event/Context',
         'scaffold' => 'Interactively generate use-case project scaffold (api, worker, efs-heavy)',
         'lsp' => 'Start Language Server Protocol (LSP) server over stdio for Veltrunodefile',
+        'scan' => 'Scan SBOM (CycloneDX/SPDX) for CVE vulnerabilities via Trivy, Grype, or OSV',
         'completion' => 'Generate shell completion script (bash, zsh, fish)'
       }.freeze
 
@@ -172,6 +173,8 @@ module Veltrunode
         'scaffold' => %w[--template -t --name --app-name --arch --architecture --ruby-version
                          --dir --interactive --no-interactive --force --overwrite --list-templates],
         'lsp' => %w[--stdio --log-file],
+        'scan' => %w[--sbom --scanner --fail-on --severity --ignore-unfixed --offline --osv-api
+                     --markdown --report-format --output -o],
         'completion' => %w[]
       }.freeze
 
@@ -219,6 +222,7 @@ module Veltrunode
         --schedule-name --schedule --schedule-group --source --detail-type --detail
         --account-id --time --records --param --shell --eval -e --mock-event --require -r
         -t --name --app-name --arch --architecture --ruby-version --dir --log-file
+        --sbom --scanner --fail-on --severity
       ].freeze
 
       OPTION_VALUES = {
@@ -240,11 +244,14 @@ module Veltrunode
         '-t' => %w[api worker efs-heavy],
         '--arch' => %w[arm64 x86_64],
         '--architecture' => %w[arm64 x86_64],
-        '--ruby-version' => %w[3.2 3.3 3.4]
+        '--ruby-version' => %w[3.2 3.3 3.4],
+        '--scanner' => %w[auto trivy grype osv],
+        '--fail-on' => %w[critical high medium low none],
+        '--severity' => %w[critical high medium low none]
       }.freeze
 
       FILE_OPTIONS = %w[--file --event --guardrails --template --output -o --env-file
-                        --usage-file --baseline --require -r --log-file].freeze
+                        --usage-file --baseline --require -r --log-file --sbom].freeze
       DIR_OPTIONS = %w[--efs-dir --dir].freeze
 
       INSTALL_INSTRUCTIONS = {

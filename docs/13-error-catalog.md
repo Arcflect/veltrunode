@@ -11,6 +11,7 @@
 - **VLT-GRAPH-001**: 循環依存関係の検出 (dependency cycle)
 - **VLT-BUILD-001**: ネイティブビルドの失敗 (native build failed)
 - **VLT-BUILD-SECRET-WARN**: 機密情報ファイルの検出警告 (possible secret file or high-entropy string detected)
+- **VLT-BUILD-SBOM-VULN**: SBOM 脆弱性スキャン（`veltrunode scan`）での閾値以上（Critical / High 等）の CVE 検出エラー (blocking CVE vulnerability detected in SBOM above configured `--fail-on` threshold)
 - **VLT-LAYER-001**: 互換性のないアーキテクチャ (incompatible architecture)
 - **VLT-SCHED-001**: 無効なスケジュール式 (invalid schedule expression)
 - **VLT-SCHED-002**: ステージポリシーによるDLQ未設定の拒否 (missing DLQ required by stage policy)
